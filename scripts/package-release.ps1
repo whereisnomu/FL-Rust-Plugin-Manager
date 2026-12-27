@@ -9,6 +9,10 @@ if (-not $SkipBuild) {
 $manifest = Get-Content -Raw (Join-Path $root 'Cargo.toml')
 if ($manifest -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw 'Version not found.' }
 $version = $Matches[1]
+$changelog = [IO.File]::ReadAllText((Join-Path $root 'CHANGELOG.md'))
+$heading = '(?ms)^## ' + [regex]::Escape($version) + '\s*\r?\n(.*?)(?=^## |\z)'
+if ($changelog -notmatch $heading) { throw "Changelog entry for $version not found." }
+$notes = $Matches[1].Trim()
 $bin = Join-Path $root 'target\release'
 $catalog = Join-Path $bin 'plugin-catalog.exe'
 $scanner = Join-Path $bin 'plugin-scan.exe'
@@ -42,4 +46,8 @@ $hashes = foreach ($file in @((Join-Path $dist 'FL-Rust-Plugin-Manager-Setup.exe
     "$hash  $([IO.Path]::GetFileName($file))"
 }
 [IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), ($hashes -join "`n") + "`n")
+$releaseNotes = "# FL Rust Plugin Manager $version" + [Environment]::NewLine + [Environment]::NewLine +
+    $notes + [Environment]::NewLine + [Environment]::NewLine +
+    'Windows x64. Setup installs for the current user. See docs/RELEASE-REVIEW.md for verification limits.' + [Environment]::NewLine
+[IO.File]::WriteAllText((Join-Path $dist "release-notes-v$version.md"), $releaseNotes)
 Write-Output "Release files are in $dist"
