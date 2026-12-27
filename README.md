@@ -1,20 +1,27 @@
-# PatchRadar FL
+![PatchRadar FL — промо с интерфейсом приложения](docs/brand/preview.png)
+
+<h1 align="center">PatchRadar FL</h1>
+
+<p align="center">
+  <a href="https://github.com/whereisnomu/PatchRadar-FL/releases/download/v0.2.0/PatchRadar-FL-v0.2.0-windows-x64.zip"><strong>Скачать Windows x64 · ZIP</strong></a>
+  &nbsp;·&nbsp; <a href="https://github.com/whereisnomu/PatchRadar-FL/releases/download/v0.2.0/plugin-catalog.exe">Скачать EXE</a>
+  &nbsp;·&nbsp; <a href="https://github.com/whereisnomu/PatchRadar-FL/releases/latest">Последний релиз</a>
+  &nbsp;·&nbsp; <a href="LICENSE">MIT</a>
+</p>
 
 Локальный каталог аудиоплагинов для Windows, написанный на Rust. Ищет VST2/VST3 и плагины в папке FL Studio, показывает результаты в окне с привычной компоновкой. Через необязательный мост каталог открывается из FL Studio по **Ctrl+Alt+P** или через **Add → Manage plugins**.
 
 Проект независим от Image-Line. Названия FL Studio и VST принадлежат их правообладателям.
 
-[Скачать Windows x64](https://github.com/whereisnomu/PatchRadar-FL/releases/latest) · [Лицензия MIT](LICENSE)
+## Интерфейс
 
-## Скриншоты
+### Каталог и пути поиска
 
-Окно Options
+![Окно Options с каталогом и путями поиска](docs/screenshots/options.jpg)
 
-![Каталог и пути поиска](docs/screenshots/options.jpg)
+### Сведения о плагине
 
-Вкладка Plugin с выбранной строкой
-
-![Сведения о плагине](docs/screenshots/plugin-details.jpg)
+![Вкладка Plugin с выбранным плагином](docs/screenshots/plugin-details.jpg)
 
 Снимки сделаны в работающем приложении с демокаталогом `--demo`. Названия и пути в нём вымышлены.
 
@@ -79,3 +86,9 @@
 ## Лицензия
 
 [MIT](LICENSE)
+
+## Материалы для публикации
+
+[Логотип SVG](docs/brand/logo.svg) · [Логотип PNG](docs/brand/logo.png) · [Промо с интерфейсом](docs/brand/preview.png) · [Векторный баннер](docs/brand/promo.svg)
+
+Промо можно пересобрать командой `python scripts/generate-promo.py`. Для этого нужен Pillow.
