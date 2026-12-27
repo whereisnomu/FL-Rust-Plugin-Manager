@@ -193,11 +193,61 @@ pub fn default_roots() -> Vec<PathBuf> {
     paths
 }
 
+/// Discover standard Windows installations, including older 32-bit locations.
+pub fn discover_fl_installations(program_folders: &[PathBuf]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for (priority, base) in program_folders.iter().enumerate() {
+        let Ok(entries) = fs::read_dir(base.join("Image-Line")) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if (name == "fl studio" || name.starts_with("fl studio "))
+                && (path.join("Plugins/Fruity").is_dir()
+                    || path.join("FL.exe").is_file()
+                    || path.join("FL64.exe").is_file())
+            {
+                let version = name
+                    .strip_prefix("fl studio ")
+                    .and_then(|s| s.split(|c: char| !c.is_ascii_digit()).next())
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or(0);
+                found.push((version, std::cmp::Reverse(priority), path));
+            }
+        }
+    }
+    found.sort();
+    found.into_iter().map(|(_, _, path)| path).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn discovers_legacy_and_current_fl_installations_in_version_order() {
+        let fixture = Fixture::new();
+        let program = fixture.0.join("Program Files");
+        let legacy = fixture.0.join("Program Files (x86)");
+        for (base, version) in [
+            (&legacy, "FL Studio 12"),
+            (&program, "FL Studio 21"),
+            (&program, "FL Studio 2026"),
+        ] {
+            let install = base.join("Image-Line").join(version);
+            fs::create_dir_all(&install).unwrap();
+            fs::write(install.join("FL.exe"), b"fixture").unwrap();
+        }
+        fs::create_dir_all(program.join("Image-Line/FL Studio unrelated")).unwrap();
+        let installs = discover_fl_installations(&[program, legacy]);
+        assert_eq!(installs.len(), 3);
+        assert!(installs[0].ends_with("FL Studio 12"));
+        assert!(installs[1].ends_with("FL Studio 21"));
+        assert!(installs[2].ends_with("FL Studio 2026"));
+    }
 
     struct Fixture(PathBuf);
     impl Fixture {

@@ -181,8 +181,8 @@ unsafe fn update_hotkey(window: Handle) {
     let should_register = is_fl_window(window);
     let registered = REGISTERED.with(Cell::get);
     if should_register && !registered {
-        // Ctrl+Alt+Shift+P, with repeat suppressed.
-        if RegisterHotKey(0, HOTKEY_ID, 0x4000 | 1 | 2 | 4, 0x50) != 0 {
+        // Ctrl+Alt+P, with repeat suppressed.
+        if RegisterHotKey(0, HOTKEY_ID, 0x4000 | 1 | 2, 0x50) != 0 {
             REGISTERED.with(|v| v.set(true));
         } else {
             log(&format!("Hotkey registration failed: {}", GetLastError()));

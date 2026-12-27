@@ -1,5 +1,7 @@
 use crate::plugin_info::{binary_path, inspect, Inspection};
-use fl_plugin_manager_rust::{canonical_root, default_roots, path_key, scan, search_key, Format};
+use fl_plugin_manager_rust::{
+    canonical_root, default_roots, discover_fl_installations, path_key, scan, search_key, Format,
+};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -403,6 +405,40 @@ struct Row {
     vendor: &'static str,
     status: &'static str,
 }
+
+fn demo_rows() -> Vec<Row> {
+    [
+        ("Amber Keys", "Synth", "VST3"),
+        ("Aurora Delay", "Effect", "VST3"),
+        ("Cobalt Compressor", "Effect", "VST3"),
+        ("Crystal Bass", "Synth", "VST3"),
+        ("Echo Chamber", "Effect", "VST3"),
+        ("Glass Keys", "Synth", "VST3"),
+        ("Horizon Pad", "Synth", "VST3"),
+        ("Lattice EQ", "Effect", "VST3"),
+        ("Lumen Piano", "Synth", "VST3"),
+        ("Mirror Chorus", "Effect", "VST3"),
+        ("Neon Pulse", "Synth", "VST3"),
+        ("Orbit Filter", "Effect", "VST3"),
+        ("Quartz Drive", "Effect", "VST3"),
+        ("Ribbon Reverb", "Effect", "VST3"),
+        ("Silver Organ", "Synth", "VST3"),
+        ("Solar Pluck", "Synth", "VST3"),
+        ("Stereo Field", "Effect", "VST3"),
+        ("Velvet Strings", "Synth", "VST3"),
+    ]
+    .into_iter()
+    .map(|(name, kind, format)| Row {
+        name: name.into(),
+        path: PathBuf::from(format!(r"C:\Audio\VST3\{name}.vst3")),
+        format,
+        bits: "64",
+        kind,
+        vendor: "PatchRadar Labs",
+        status: "export",
+    })
+    .collect()
+}
 type Cache = HashMap<String, (u64, Option<SystemTime>, Inspection)>;
 struct ScanData {
     rows: Vec<Row>,
@@ -441,7 +477,13 @@ struct App {
 thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) }; }
 
 fn config() -> Option<PathBuf> {
+    if demo_mode() {
+        return None;
+    }
     std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("RustPluginCatalog"))
+}
+fn demo_mode() -> bool {
+    std::env::args_os().any(|arg| arg == "--demo")
 }
 fn load(name: &str) -> String {
     config()
@@ -523,23 +565,12 @@ fn save_cache(cache: &Cache) {
     }
 }
 fn find_fl() -> PathBuf {
-    let base = std::env::var_os("ProgramFiles")
+    let bases: Vec<_> = ["ProgramFiles", "ProgramFiles(x86)"]
+        .iter()
+        .filter_map(std::env::var_os)
         .map(PathBuf::from)
-        .unwrap_or_default()
-        .join("Image-Line");
-    let mut found: Vec<_> = std::fs::read_dir(base)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.join("Plugins/Fruity").is_dir()
-                && p.file_name()
-                    .is_some_and(|n| n.to_string_lossy().starts_with("FL Studio "))
-        })
         .collect();
-    found.sort();
-    found.pop().unwrap_or_default()
+    discover_fl_installations(&bases).pop().unwrap_or_default()
 }
 fn initial_roots(fl: &Path) -> Vec<Root> {
     let mut roots = Vec::new();
@@ -566,8 +597,11 @@ fn command_roots() -> Result<Vec<Root>, String> {
     let mut args = std::env::args_os().skip(1);
     let mut roots = Vec::new();
     while let Some(arg) = args.next() {
+        if arg == "--demo" {
+            continue;
+        }
         if arg != "--root" {
-            return Err("Usage: plugin-catalog.exe [--root FOLDER ...]".into());
+            return Err("Usage: plugin-catalog.exe [--demo | --root FOLDER ...]".into());
         }
         let path = args.next().ok_or("Missing folder after --root")?;
         let path = std::path::absolute(path).map_err(|e| e.to_string())?;
@@ -824,6 +858,11 @@ impl App {
         invalidate(self.hwnd);
     }
     fn start(&mut self) {
+        if demo_mode() {
+            self.rows = demo_rows();
+            self.filter();
+            return;
+        }
         if self.scanning {
             return;
         }
@@ -1457,14 +1496,37 @@ unsafe extern "system" fn wnd(h: H, msg: u32, wp: usize, lp: isize) -> isize {
             );
             SendMessageW(edit, 0x30, font as usize, 1);
             let fl_saved = load("skin-fl.txt");
-            let fl = if !fl_saved.is_empty() && Path::new(&fl_saved).is_dir() {
+            let fl = if demo_mode() {
+                PathBuf::from(r"C:\Program Files\Image-Line\FL Studio 12")
+            } else if !fl_saved.is_empty() && Path::new(&fl_saved).is_dir() {
                 PathBuf::from(fl_saved)
             } else {
                 find_fl()
             };
             let paths = load("skin-paths.txt");
             let launch_roots = command_roots().unwrap_or_default();
-            let roots = if !launch_roots.is_empty() {
+            let roots = if demo_mode() {
+                [
+                    (
+                        r"C:\Program Files\Image-Line\FL Studio 12\Plugins\Fruity\Generators",
+                        "FL synth",
+                    ),
+                    (
+                        r"C:\Program Files\Image-Line\FL Studio 12\Plugins\Fruity\Effects",
+                        "FL effect",
+                    ),
+                    (r"C:\Audio\VST3", "VST"),
+                    (r"C:\Audio\VST2", "VST"),
+                    (r"D:\Studio\Plugins", "VST"),
+                ]
+                .into_iter()
+                .map(|(path, kind)| Root {
+                    path: path.into(),
+                    kind,
+                    enabled: true,
+                })
+                .collect()
+            } else if !launch_roots.is_empty() {
                 launch_roots
             } else if paths.is_empty() {
                 initial_roots(&fl)
@@ -1494,11 +1556,16 @@ unsafe extern "system" fn wnd(h: H, msg: u32, wp: usize, lp: isize) -> isize {
             for (i, b) in saved.bytes().take(8).enumerate() {
                 options[i] = b == b'1';
             }
-            let favorites = load("favorites.txt")
+            let mut favorites: HashSet<String> = load("favorites.txt")
                 .lines()
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
                 .collect();
+            if demo_mode() {
+                for row in demo_rows().iter().step_by(3) {
+                    favorites.insert(path_key(&row.path));
+                }
+            }
             let (w, ht) = window_size(h, dpi);
             let app = App {
                 hwnd: h,

@@ -1,6 +1,9 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $root 'target\release\plugin-catalog.exe'
+$exe = Join-Path $root 'plugin-catalog.exe'
+if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+    $exe = Join-Path $root 'target\release\plugin-catalog.exe'
+}
 $shortcutPath = Join-Path ([Environment]::GetFolderPath('Startup')) 'PatchRadar FL Bridge.lnk'
 if (Test-Path -LiteralPath $shortcutPath) {
     $shell = New-Object -ComObject WScript.Shell

@@ -32,7 +32,10 @@ pub fn is_native_manager_process(path: &Path) -> bool {
         && installation
             .and_then(Path::file_name)
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.to_ascii_lowercase().starts_with("fl studio"))
+            .is_some_and(|name| {
+                let name = name.to_ascii_lowercase();
+                name == "fl studio" || name.starts_with("fl studio ")
+            })
 }
 
 pub fn is_scan_close_prompt(title: &str, class: &str) -> bool {
@@ -63,6 +66,18 @@ mod tests {
 
     #[test]
     fn recognizes_only_the_manager_in_an_fl_installation() {
+        for version in [
+            "FL Studio 12",
+            "FL Studio 20",
+            "FL Studio 21",
+            "FL Studio 2026",
+            "FL Studio",
+        ] {
+            let path = Path::new(r"C:\Program Files (x86)\Image-Line")
+                .join(version)
+                .join(r"System\Tools\Plugin Manager\PluginManager.exe");
+            assert!(is_native_manager_process(&path));
+        }
         assert!(is_native_manager_process(Path::new(
             r"C:\Program Files\Image-Line\FL Studio 2026\System\Tools\Plugin Manager\PluginManager.exe"
         )));
