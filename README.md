@@ -3,9 +3,7 @@
 <h1 align="center">FL Rust Plugin Manager</h1>
 
 <p align="center">
-  <a href="https://github.com/whereisnomu/PatchRadar-FL/releases/download/v0.2.0/PatchRadar-FL-v0.2.0-windows-x64.zip"><strong>Скачать Windows x64 · ZIP</strong></a>
-  &nbsp;·&nbsp; <a href="https://github.com/whereisnomu/PatchRadar-FL/releases/download/v0.2.0/plugin-catalog.exe">Скачать EXE</a>
-  &nbsp;·&nbsp; <a href="https://github.com/whereisnomu/PatchRadar-FL/releases/latest">Последний релиз</a>
+  <a href="https://github.com/whereisnomu/PatchRadar-FL/releases/latest"><strong>Релизы Windows x64</strong></a>
   &nbsp;·&nbsp; <a href="LICENSE">MIT</a>
 </p>
 
@@ -27,13 +25,11 @@
 
 ## Установка
 
-1. На странице [Releases](https://github.com/whereisnomu/PatchRadar-FL/releases) скачайте архив Windows x64 (ZIP) и распакуйте в постоянную папку.
-2. Запустите `plugin-catalog.exe`. При первом запуске приложение ищет стандартные папки FL Studio и VST.
-3. Для запуска из FL откройте PowerShell в распакованной папке и выполните `.\scripts\install-bridge.ps1`. Скрипт создаёт ярлык в автозагрузке текущего пользователя и запускает мост.
-4. Активируйте FL Studio и нажмите **Ctrl+Alt+P**. Также можно выбрать **Add → Manage plugins**.
+1. Запустите `FL-Rust-Plugin-Manager-Setup.exe` и подтвердите установку для текущего пользователя. Интернет и права администратора не нужны.
+2. Откройте FL Studio и выберите **Add → Manage plugins** или нажмите **Ctrl+Alt+P**. Мост запускается автоматически при входе в Windows.
+3. Для удаления откройте «Установленные приложения» в настройках Windows и выберите FL Rust Plugin Manager. Каталог и настройки сохраняются.
 
-Отдельный `plugin-catalog.exe` в релизе подходит для самостоятельного запуска. Для установки моста удобнее архив со скриптами. Для удаления моста выполните `.\scripts\uninstall-bridge.ps1` из той же папки. Каталог и настройки сохранятся. Если политика PowerShell запрещает запуск скриптов, запустите EXE вручную или проверьте скрипт перед выбором разрешённого вашей системой способа запуска.
-
+Установщик размещает файлы в `%LOCALAPPDATA%\Programs\FL Rust Plugin Manager`. Он не перезаписывает отличающиеся файлы и не заменяет другую установку. Для перехода на другую сборку сначала удалите установленную версию. Если каталог открыт, закройте его перед удалением. Установщик не подписан цифровой подписью, поэтому Windows может показать предупреждение. Переносимый вариант и скрипты описаны в [PORTABLE.md](docs/PORTABLE.md).
 ## Возможности
 
 - Поиск VST2-кандидатов, VST3-файлов и пакетов, а также файлов в папках FL Studio.
@@ -69,7 +65,18 @@
 .\target\release\plugin-scan.exe --bench --runs 5
 ~~~
 
-Для создания архива релиза
+Для сборки установщика и проверки его содержимого
+
+~~~powershell
+.\scripts\build-installer.ps1
+.\scripts\test-installer.ps1
+.\tests\installer-contract.ps1
+~~~
+
+Setup появится в `dist\FL-Rust-Plugin-Manager-Setup.exe`. Тесты установки используют временные файлы и имитацию реестра, поэтому не меняют автозагрузку пользователя.
+
+
+Для создания архива и контрольных сумм релиза
 
 ~~~powershell
 .\scripts\package-release.ps1

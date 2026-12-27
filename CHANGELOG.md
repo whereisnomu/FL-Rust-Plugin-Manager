@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- Renamed the application to FL Rust Plugin Manager.
+- Added a standalone per-user Windows installer with bridge startup and uninstall registration.
+- Added installer payload and simulated installation checks.
+
 ## 0.2.0
 
 - Simplified the FL Studio hotkey to Ctrl+Alt+P.

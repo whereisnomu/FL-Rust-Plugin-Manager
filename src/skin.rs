@@ -1926,6 +1926,69 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "prints timings for a synthetic, isolated plugin folder"]
+    fn measure_test_catalog_cache() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("catalog-bench-{}-{stamp}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut pe = vec![0u8; 2048];
+        let put16 =
+            |b: &mut [u8], at: usize, n: u16| b[at..at + 2].copy_from_slice(&n.to_le_bytes());
+        let put32 =
+            |b: &mut [u8], at: usize, n: u32| b[at..at + 4].copy_from_slice(&n.to_le_bytes());
+        pe[0..2].copy_from_slice(b"MZ");
+        put32(&mut pe, 0x3c, 0x80);
+        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        put16(&mut pe, 0x84, 0x8664);
+        put16(&mut pe, 0x86, 1);
+        put16(&mut pe, 0x94, 0xf0);
+        put16(&mut pe, 0x98, 0x20b);
+        put32(&mut pe, 0x98 + 112, 0x1000);
+        let section = 0x98 + 0xf0;
+        put32(&mut pe, section + 12, 0x1000);
+        put32(&mut pe, section + 16, 0x600);
+        put32(&mut pe, section + 20, 0x200);
+        put32(&mut pe, 0x200 + 24, 1);
+        put32(&mut pe, 0x200 + 32, 0x1040);
+        put32(&mut pe, 0x240, 0x1080);
+        pe[0x280..0x290].copy_from_slice(b"GetPluginFactory");
+        for i in 0..128 {
+            std::fs::write(dir.join(format!("Plugin{i:03}.vst3")), &pe).unwrap();
+        }
+        let roots = vec![Root {
+            path: dir.clone(),
+            kind: "VST3",
+            enabled: true,
+        }];
+        let options = [true, false, false, false, true, true, false, true];
+        let mut cache = HashMap::new();
+        let mut expected = None;
+        for run in 0..4 {
+            let start = std::time::Instant::now();
+            let data = scan_rows(roots.clone(), options, cache);
+            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(data.rows.len(), 128);
+            assert!(data.rows.iter().all(|r| r.status == "export"));
+            let paths: Vec<_> = data.rows.iter().map(|r| r.path.clone()).collect();
+            if let Some(ref previous) = expected {
+                assert_eq!(previous, &paths);
+            } else {
+                expected = Some(paths);
+            }
+            println!("run={} ms={elapsed:.2} rows={}", run + 1, data.rows.len());
+            cache = decode_cache(&encode_cache(&data.cache));
+        }
+        for i in 0..128 {
+            std::fs::remove_file(dir.join(format!("Plugin{i:03}.vst3"))).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn names_with_unicode_and_architecture_suffixes() {
         assert_eq!(clean_name("İnstrument_X64"), "İnstrument");
         assert_eq!(clean_name("Synth (32-bit)"), "Synth");

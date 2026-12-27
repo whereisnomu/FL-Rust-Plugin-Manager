@@ -5,6 +5,7 @@ if (-not $SkipBuild) {
     & (Join-Path $PSScriptRoot 'build.ps1')
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
 }
+& (Join-Path $PSScriptRoot 'build-installer.ps1') -SkipBuild
 $manifest = Get-Content -Raw (Join-Path $root 'Cargo.toml')
 if ($manifest -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw 'Version not found.' }
 $version = $Matches[1]
@@ -33,10 +34,10 @@ Copy-Item -LiteralPath $catalog, $scanner -Destination $stage
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination $stage
 Copy-Item -LiteralPath (Join-Path $root 'docs\PORTABLE.md') -Destination (Join-Path $stage 'README.md')
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install-bridge.ps1'), (Join-Path $PSScriptRoot 'uninstall-bridge.ps1') -Destination (Join-Path $stage 'scripts')
-$zip = Join-Path $dist "PatchRadar-FL-v$version-windows-x64.zip"
+$zip = Join-Path $dist "FL-Rust-Plugin-Manager-v$version-windows-x64.zip"
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
 Copy-Item -LiteralPath $catalog -Destination (Join-Path $dist 'plugin-catalog.exe') -Force
-$hashes = foreach ($file in @((Join-Path $dist 'plugin-catalog.exe'), $zip)) {
+$hashes = foreach ($file in @((Join-Path $dist 'FL-Rust-Plugin-Manager-Setup.exe'), (Join-Path $dist 'plugin-catalog.exe'), $zip)) {
     $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $([IO.Path]::GetFileName($file))"
 }
