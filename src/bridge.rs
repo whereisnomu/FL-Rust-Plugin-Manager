@@ -1,5 +1,6 @@
 use crate::bridge_rules::{
-    is_fl_process, is_manager_title, is_native_manager_process, is_scan_close_prompt,
+    hotkey_enabled, is_fl_process, is_manager_title, is_native_manager_process,
+    is_scan_close_prompt, should_replace_manager, CTRL_ALT_P,
 };
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -178,11 +179,11 @@ unsafe fn update_hotkey(window: Handle) {
     if OBSERVE.with(Cell::get) {
         return;
     }
-    let should_register = is_fl_window(window);
+    let should_register = hotkey_enabled(false, process_path(window).as_deref());
     let registered = REGISTERED.with(Cell::get);
     if should_register && !registered {
         // Ctrl+Alt+P, with repeat suppressed.
-        if RegisterHotKey(0, HOTKEY_ID, 0x4000 | 1 | 2, 0x50) != 0 {
+        if RegisterHotKey(0, HOTKEY_ID, CTRL_ALT_P.0, CTRL_ALT_P.1) != 0 {
             REGISTERED.with(|v| v.set(true));
         } else {
             log(&format!("Hotkey registration failed: {}", GetLastError()));
@@ -258,7 +259,7 @@ unsafe extern "system" fn on_event(
         log(&format!(
             "FL window shown: title={title:?}, class={class:?}"
         ));
-    } else if native_manager && is_manager_title(&title) && fl_is_open() {
+    } else if should_replace_manager(&path, &title, || fl_is_open()) {
         // Let FL create its own window, then request its normal close.
         // Keep it open if launching the replacement fails.
         if open_catalog() {
@@ -322,7 +323,11 @@ unsafe fn run(observe: bool) {
                 }
             }
             if message.message == HOTKEY && message.wparam == HOTKEY_ID as usize {
-                if is_fl_window(GetForegroundWindow()) && open_catalog() {
+                if hotkey_enabled(
+                    OBSERVE.with(Cell::get),
+                    process_path(GetForegroundWindow()).as_deref(),
+                ) && open_catalog()
+                {
                     log("Opened catalog from FL hotkey");
                 }
             } else {

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title">
-  <title id="title">PatchRadar FL logo</title>
+  <title id="title">FL Rust Plugin Manager logo</title>
   <defs>
     <linearGradient id="tile" x2="1" y2="1"><stop stop-color="#203746"/><stop offset="1" stop-color="#0a141f"/></linearGradient>
     <linearGradient id="beam" x2="1" y2="1"><stop stop-color="#79f8dc"/><stop offset="1" stop-color="#22b9a2"/></linearGradient>

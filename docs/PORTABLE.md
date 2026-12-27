@@ -1,4 +1,4 @@
-# PatchRadar FL — portable Windows release
+# FL Rust Plugin Manager — portable Windows release
 
 1. Extract the entire ZIP to a permanent folder.
 2. Run `plugin-catalog.exe` to open the catalog.

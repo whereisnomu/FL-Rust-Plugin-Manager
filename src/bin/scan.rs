@@ -2,6 +2,7 @@ use fl_plugin_manager_rust::{default_roots, scan};
 use std::path::PathBuf;
 
 fn usage() {
+    println!("FL Rust Plugin Manager");
     println!("plugin-scan [--bench [--runs N]] [ROOT ...]");
     println!("Without roots, scans existing standard Windows VST folders.");
     println!("DLL files are unverified VST2 candidates. No plugin code is loaded.");
