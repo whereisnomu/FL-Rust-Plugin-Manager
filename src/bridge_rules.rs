@@ -45,9 +45,43 @@ pub fn is_scan_close_prompt(title: &str, class: &str) -> bool {
         )
 }
 
+pub const CTRL_ALT_P: (u32, u32) = (0x4000 | 1 | 2, 0x50);
+
+pub fn hotkey_enabled(observe: bool, foreground: Option<&Path>) -> bool {
+    !observe && foreground.is_some_and(is_fl_process)
+}
+
+pub fn should_replace_manager(path: &Path, title: &str, fl_open: impl FnOnce() -> bool) -> bool {
+    is_native_manager_process(path) && is_manager_title(title) && fl_open()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn add_manage_plugins_requires_native_window_and_visible_fl() {
+        let manager = Path::new(r"C:\FL Studio 21\System\Tools\Plugin Manager\PluginManager.exe");
+        for title in ["Manage plugins", "FL Studio Plugin Manager v1.8"] {
+            assert!(should_replace_manager(manager, title, || true));
+            assert!(!should_replace_manager(manager, title, || false));
+            for other in ["FL64.exe", "PluginManager.exe", "plugin-catalog.exe"] {
+                assert!(!should_replace_manager(Path::new(other), title, || true));
+            }
+        }
+        assert!(!should_replace_manager(manager, "Plugin Picker", || true));
+    }
+
+    #[test]
+    fn ctrl_alt_p_requires_foreground_fl_and_active_bridge() {
+        assert_eq!(CTRL_ALT_P, (0x4003, u32::from(b'P')));
+        for exe in ["FL.exe", "FL64.exe"] {
+            assert!(hotkey_enabled(false, Some(Path::new(exe))));
+            assert!(!hotkey_enabled(true, Some(Path::new(exe))));
+        }
+        assert!(!hotkey_enabled(false, None));
+        assert!(!hotkey_enabled(false, Some(Path::new("editor.exe"))));
+    }
 
     #[test]
     fn recognizes_only_fl_executables() {

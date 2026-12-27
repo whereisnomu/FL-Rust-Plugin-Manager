@@ -434,7 +434,7 @@ fn demo_rows() -> Vec<Row> {
         format,
         bits: "64",
         kind,
-        vendor: "PatchRadar Labs",
+        vendor: "Demo Audio",
         status: "export",
     })
     .collect()
@@ -601,7 +601,10 @@ fn command_roots() -> Result<Vec<Root>, String> {
             continue;
         }
         if arg != "--root" {
-            return Err("Usage: plugin-catalog.exe [--demo | --root FOLDER ...]".into());
+            return Err(
+                "FL Rust Plugin Manager\nUsage: plugin-catalog.exe [--demo | --root FOLDER ...]"
+                    .into(),
+            );
         }
         let path = args.next().ok_or("Missing folder after --root")?;
         let path = std::path::absolute(path).map_err(|e| e.to_string())?;
@@ -912,7 +915,7 @@ impl App {
         c.fill(rect(0, 0, w, 30), BG);
         c.text_font(
             rect(8, 0, 440, 30),
-            "FL Studio Plugin Manager v1.8.1.5885",
+            "FL Rust Plugin Manager",
             LIGHT,
             0,
             c.title_font,
@@ -1855,7 +1858,7 @@ pub fn run() {
             MessageBoxW(
                 0,
                 wide(&message).as_ptr(),
-                wide("Plugin Catalog").as_ptr(),
+                wide("FL Rust Plugin Manager").as_ptr(),
                 0x10,
             );
             return;
@@ -1884,7 +1887,7 @@ pub fn run() {
         let h = CreateWindowExW(
             0x00040000,
             name.as_ptr(),
-            wide("FL Studio Plugin Manager v1.8.1.5885").as_ptr(),
+            wide("FL Rust Plugin Manager").as_ptr(),
             0x800f0000,
             -2147483648,
             -2147483648,

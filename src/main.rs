@@ -15,5 +15,7 @@ fn main() {
         skin::run();
     }
     #[cfg(not(windows))]
-    eprintln!("Windows GUI only. Use plugin-scan for command-line scanning.");
+    eprintln!(
+        "FL Rust Plugin Manager: Windows GUI only. Use plugin-scan for command-line scanning."
+    );
 }

@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
 BRAND = ROOT / "docs" / "brand"
+PRODUCT = "FL Rust Plugin Manager"
 
 
 def font(size, bold=False):
@@ -41,7 +42,10 @@ def main():
     canvas.paste(logo, (48, 48), logo)
     draw.text((124, 58), "AUDIO TOOLS", font=font(17, True), fill="#68e4c9")
     draw.text((124, 82), "WINDOWS / RUST", font=font(14), fill="#a8bec4")
-    draw.text((46, 173), "PatchRadar FL", font=font(54, True), fill="#f2f7f6")
+    title = font(37, True)
+    if draw.textlength(PRODUCT, font=title) > 470:
+        title = font(32, True)
+    draw.text((46, 173), PRODUCT, font=title, fill="#f2f7f6")
     draw.text((48, 250), "Your plugin library,", font=font(28), fill="#c6d9db")
     draw.text((48, 287), "in focus.", font=font(28), fill="#c6d9db")
     for y, label in ((373, "VST2 / VST3 discovery"), (423, "Offline catalog"), (473, "FL Studio bridge")):
@@ -62,6 +66,19 @@ def main():
     canvas.paste(screenshot, (541, 107), mask)
     draw.text((542, 579), "APPLICATION PREVIEW  /  DEMO CATALOG", font=font(14, True), fill="#a8bec4")
     canvas.convert("RGB").save(BRAND / "preview.png", optimize=True)
+
+    banner = Image.new("RGB", (1200, 400), "#10232e")
+    draw = ImageDraw.Draw(banner)
+    for radius in range(160, 321, 40):
+        draw.ellipse((998-radius, 200-radius, 998+radius, 200+radius), outline="#29474b")
+    mark = Image.open(BRAND / "logo.png").convert("RGBA")
+    banner.paste(mark, (870, 72), mark)
+    draw.text((64, 56), "AUDIO TOOLS  /  WINDOWS", font=font(18, True), fill="#65e4c8")
+    draw.text((60, 105), PRODUCT, font=font(55, True), fill="#f2f7f6")
+    draw.text((64, 197), "Your plugin library, in focus.", font=font(27), fill="#c4d5d8")
+    draw.text((64, 279), "VST2 / VST3      Offline      Rust", font=font(18, True), fill="#a8f4df")
+    draw.text((64, 345), "Independent plugin catalog for FL Studio", font=font(15), fill="#8fa9ad")
+    banner.save(BRAND / "promo.png", optimize=True)
 
 
 if __name__ == "__main__":

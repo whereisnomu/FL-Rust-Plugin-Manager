@@ -1,6 +1,6 @@
-![PatchRadar FL — промо с интерфейсом приложения](docs/brand/preview.png)
+![FL Rust Plugin Manager — промо с интерфейсом приложения](docs/brand/preview.png)
 
-<h1 align="center">PatchRadar FL</h1>
+<h1 align="center">FL Rust Plugin Manager</h1>
 
 <p align="center">
   <a href="https://github.com/whereisnomu/PatchRadar-FL/releases/download/v0.2.0/PatchRadar-FL-v0.2.0-windows-x64.zip"><strong>Скачать Windows x64 · ZIP</strong></a>
@@ -27,7 +27,7 @@
 
 ## Установка
 
-1. На странице [Releases](https://github.com/whereisnomu/PatchRadar-FL/releases) скачайте архив `PatchRadar-FL-v0.2.0-windows-x64.zip` и распакуйте в постоянную папку.
+1. На странице [Releases](https://github.com/whereisnomu/PatchRadar-FL/releases) скачайте архив Windows x64 (ZIP) и распакуйте в постоянную папку.
 2. Запустите `plugin-catalog.exe`. При первом запуске приложение ищет стандартные папки FL Studio и VST.
 3. Для запуска из FL откройте PowerShell в распакованной папке и выполните `.\scripts\install-bridge.ps1`. Скрипт создаёт ярлык в автозагрузке текущего пользователя и запускает мост.
 4. Активируйте FL Studio и нажмите **Ctrl+Alt+P**. Также можно выбрать **Add → Manage plugins**.

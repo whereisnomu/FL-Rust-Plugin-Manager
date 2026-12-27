@@ -3,7 +3,7 @@ name = "fl-plugin-manager-rust"
 version = "0.2.0"
 edition = "2021"
 rust-version = "1.85"
-description = "Offline Windows audio plugin catalog with an optional FL Studio bridge"
+description = "FL Rust Plugin Manager: offline Windows audio plugin catalog with an optional FL Studio bridge"
 license = "MIT"
 repository = "https://github.com/whereisnomu/PatchRadar-FL"
 
