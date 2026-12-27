@@ -1,0 +1,20 @@
+[package]
+name = "fl-plugin-manager-rust"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Independent Windows plugin catalog prototype"
+
+[[bin]]
+name = "plugin-catalog"
+path = "src/main.rs"
+
+[[bin]]
+name = "plugin-scan"
+path = "src/bin/scan.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
