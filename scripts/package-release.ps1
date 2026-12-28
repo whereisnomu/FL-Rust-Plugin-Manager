@@ -14,7 +14,7 @@ $heading = '(?ms)^## ' + [regex]::Escape($version) + '\s*\r?\n(.*?)(?=^## |\z)'
 if ($changelog -notmatch $heading) { throw "Changelog entry for $version not found." }
 $notes = $Matches[1].Trim()
 $bin = Join-Path $root 'target\release'
-$catalog = Join-Path $bin 'plugin-catalog.exe'
+$catalog = Join-Path $bin 'fl-rust-plugin-manager.exe'
 $scanner = Join-Path $bin 'plugin-scan.exe'
 foreach ($file in @($catalog, $scanner)) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing $file" }
@@ -40,8 +40,8 @@ Copy-Item -LiteralPath (Join-Path $root 'docs\PORTABLE.md') -Destination (Join-P
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'install-bridge.ps1'), (Join-Path $PSScriptRoot 'uninstall-bridge.ps1') -Destination (Join-Path $stage 'scripts')
 $zip = Join-Path $dist "FL-Rust-Plugin-Manager-v$version-windows-x64.zip"
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
-Copy-Item -LiteralPath $catalog -Destination (Join-Path $dist 'plugin-catalog.exe') -Force
-$hashes = foreach ($file in @((Join-Path $dist 'FL-Rust-Plugin-Manager-Setup.exe'), (Join-Path $dist 'plugin-catalog.exe'), $zip)) {
+Copy-Item -LiteralPath $catalog -Destination (Join-Path $dist 'fl-rust-plugin-manager.exe') -Force
+$hashes = foreach ($file in @((Join-Path $dist 'FL-Rust-Plugin-Manager-Setup.exe'), (Join-Path $dist 'fl-rust-plugin-manager.exe'), $zip)) {
     $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $([IO.Path]::GetFileName($file))"
 }

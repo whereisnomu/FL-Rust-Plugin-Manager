@@ -1,27 +1,24 @@
 use crate::bridge_rules::{
-    hotkey_enabled, is_fl_process, is_manager_title, is_native_manager_process,
-    is_scan_close_prompt, should_replace_manager, CTRL_ALT_P,
+    is_fl_process, is_idle_layout, is_manager_title, is_native_manager_process,
 };
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-type Handle = isize;
-type EventProc = unsafe extern "system" fn(Handle, u32, Handle, i32, i32, u32, u32);
-
+type H = isize;
+type EventProc = unsafe extern "system" fn(H, u32, H, i32, i32, u32, u32);
 #[repr(C)]
 #[derive(Default)]
 struct Point {
     x: i32,
     y: i32,
 }
-
 #[repr(C)]
 #[derive(Default)]
 struct Message {
-    hwnd: Handle,
+    hwnd: H,
     message: u32,
     wparam: usize,
     lparam: isize,
@@ -35,101 +32,91 @@ extern "system" {
     fn SetWinEventHook(
         min: u32,
         max: u32,
-        module: Handle,
+        module: H,
         callback: Option<EventProc>,
         process: u32,
         thread: u32,
         flags: u32,
-    ) -> Handle;
-    fn UnhookWinEvent(hook: Handle) -> i32;
-    fn GetForegroundWindow() -> Handle;
+    ) -> H;
+    fn UnhookWinEvent(hook: H) -> i32;
     fn EnumWindows(
-        callback: Option<unsafe extern "system" fn(Handle, isize) -> i32>,
+        callback: Option<unsafe extern "system" fn(H, isize) -> i32>,
         data: isize,
     ) -> i32;
-    fn IsWindowVisible(window: Handle) -> i32;
-    fn GetWindowThreadProcessId(window: Handle, process: *mut u32) -> u32;
-    fn GetWindowTextW(window: Handle, text: *mut u16, count: i32) -> i32;
-    fn GetClassNameW(window: Handle, text: *mut u16, count: i32) -> i32;
-    fn GetAncestor(window: Handle, flags: u32) -> Handle;
-    fn GetWindow(window: Handle, command: u32) -> Handle;
-    fn IsWindow(window: Handle) -> i32;
-    fn FindWindowW(class: *const u16, title: *const u16) -> Handle;
-    fn IsIconic(window: Handle) -> i32;
-    fn ShowWindow(window: Handle, command: i32) -> i32;
-    fn SetForegroundWindow(window: Handle) -> i32;
-    fn PostMessageW(window: Handle, message: u32, wparam: usize, lparam: isize) -> i32;
-    fn RegisterHotKey(window: Handle, id: i32, modifiers: u32, key: u32) -> i32;
-    fn UnregisterHotKey(window: Handle, id: i32) -> i32;
-    fn SetTimer(window: Handle, id: usize, interval: u32, callback: *const c_void) -> usize;
-    fn KillTimer(window: Handle, id: usize) -> i32;
-    fn GetMessageW(message: *mut Message, window: Handle, min: u32, max: u32) -> i32;
+    fn EnumChildWindows(
+        window: H,
+        callback: Option<unsafe extern "system" fn(H, isize) -> i32>,
+        data: isize,
+    ) -> i32;
+    fn IsWindow(window: H) -> i32;
+    fn IsWindowVisible(window: H) -> i32;
+    fn IsWindowEnabled(window: H) -> i32;
+    fn GetWindowThreadProcessId(window: H, process: *mut u32) -> u32;
+    fn GetWindowTextW(window: H, text: *mut u16, count: i32) -> i32;
+    fn GetClassNameW(window: H, text: *mut u16, count: i32) -> i32;
+    fn GetAncestor(window: H, flags: u32) -> H;
+    fn GetLastActivePopup(window: H) -> H;
+    fn FindWindowW(class: *const u16, title: *const u16) -> H;
+    fn PostMessageW(window: H, message: u32, wparam: usize, lparam: isize) -> i32;
+    fn SetTimer(window: H, id: usize, interval: u32, callback: *const c_void) -> usize;
+    fn KillTimer(window: H, id: usize) -> i32;
+    fn GetMessageW(message: *mut Message, window: H, min: u32, max: u32) -> i32;
     fn TranslateMessage(message: *const Message) -> i32;
     fn DispatchMessageW(message: *const Message) -> isize;
 }
-
 #[link(name = "kernel32")]
 extern "system" {
-    fn CreateMutexW(attributes: *const c_void, owner: i32, name: *const u16) -> Handle;
-    fn OpenMutexW(access: u32, inherit: i32, name: *const u16) -> Handle;
-    fn CreateEventW(
-        attributes: *const c_void,
-        manual: i32,
-        initial: i32,
-        name: *const u16,
-    ) -> Handle;
-    fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> Handle;
-    fn SetEvent(event: Handle) -> i32;
-    fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
-    fn CloseHandle(handle: Handle) -> i32;
+    fn CreateMutexW(attributes: *const c_void, owner: i32, name: *const u16) -> H;
+    fn OpenMutexW(access: u32, inherit: i32, name: *const u16) -> H;
+    fn CreateEventW(attributes: *const c_void, manual: i32, initial: i32, name: *const u16) -> H;
+    fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> H;
+    fn SetEvent(event: H) -> i32;
+    fn ResetEvent(event: H) -> i32;
+    fn WaitForSingleObject(handle: H, milliseconds: u32) -> u32;
+    fn CloseHandle(handle: H) -> i32;
     fn GetLastError() -> u32;
-    fn OpenProcess(access: u32, inherit: i32, process: u32) -> Handle;
-    fn QueryFullProcessImageNameW(
-        process: Handle,
-        flags: u32,
-        name: *mut u16,
-        size: *mut u32,
-    ) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, process: u32) -> H;
+    fn QueryFullProcessImageNameW(process: H, flags: u32, name: *mut u16, size: *mut u32) -> i32;
 }
-
-const MUTEX_NAME: &str = "Local\\PatchRadarFL.Bridge.v1";
-const STOP_NAME: &str = "Local\\PatchRadarFL.Stop.v1";
-const FOREGROUND: u32 = 3;
-const OBJECT_SHOW: u32 = 0x8002;
-const HOTKEY: u32 = 0x312;
+const BRIDGE: &str = "Local\\PatchRadarFL.Bridge.v1";
+const STOP: &str = "Local\\PatchRadarFL.Stop.v1";
+const CATALOG: &str = "Local\\FlRustPluginManager.Catalog.v1";
+const READY: &str = "Local\\FlRustPluginManager.Ready.v1";
+const CLASS: &str = "RustFlStyleCatalog";
+const ACTIVATE_CATALOG: u32 = 0x8003;
+const SHOW: u32 = 0x8002;
 const TIMER: u32 = 0x113;
-const HOTKEY_ID: i32 = 0x5052;
 
 thread_local! {
-    static OBSERVE: Cell<bool> = const { Cell::new(false) };
-    static REGISTERED: Cell<bool> = const { Cell::new(false) };
-    static PENDING_CLOSE: Cell<Option<(Handle, Instant)>> = const { Cell::new(None) };
-    static RETRY_CLOSE: Cell<Option<(Handle, Instant)>> = const { Cell::new(None) };
+    static OBSERVE: RefCell<bool> = const { RefCell::new(false) };
+    static PENDING: RefCell<Vec<Pending>> = const { RefCell::new(Vec::new()) };
 }
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(Some(0)).collect()
+struct Pending {
+    window: H,
+    path: PathBuf,
+    start: Instant,
+    launched: bool,
+    closing: bool,
+    idle_since: Option<Instant>,
 }
-
-fn log(message: &str) {
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+pub(crate) fn log(s: &str) {
     if let Some(base) = std::env::var_os("LOCALAPPDATA") {
-        let directory = Path::new(&base).join("RustPluginCatalog");
-        if std::fs::create_dir_all(&directory).is_ok() {
-            if let Ok(mut file) = std::fs::OpenOptions::new()
+        let dir = Path::new(&base).join("RustPluginCatalog");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            if let Ok(mut f) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
-                .open(directory.join("bridge.log"))
+                .open(dir.join("bridge.log"))
             {
-                let _ = writeln!(file, "{:?} {message}", std::time::SystemTime::now());
+                let _ = writeln!(f, "{:?} {s}", std::time::SystemTime::now());
             }
         }
     }
 }
-
-unsafe fn process_path(window: Handle) -> Option<PathBuf> {
-    if window == 0 {
-        return None;
-    }
+unsafe fn process_path(window: H) -> Option<PathBuf> {
     let mut pid = 0;
     GetWindowThreadProcessId(window, &mut pid);
     if pid == 0 {
@@ -139,223 +126,314 @@ unsafe fn process_path(window: Handle) -> Option<PathBuf> {
     if process == 0 {
         return None;
     }
-    let mut buffer = [0u16; 32768];
-    let mut length = buffer.len() as u32;
-    let ok = QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut length);
+    let mut buf = [0u16; 32768];
+    let mut len = buf.len() as u32;
+    let ok = QueryFullProcessImageNameW(process, 0, buf.as_mut_ptr(), &mut len);
     CloseHandle(process);
-    (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&buffer[..length as usize])))
+    (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
 }
-
-unsafe fn is_fl_window(window: Handle) -> bool {
-    process_path(window).is_some_and(|path| is_fl_process(&path))
-}
-
-unsafe extern "system" fn find_fl_window(window: Handle, found: isize) -> i32 {
-    if IsWindowVisible(window) != 0 && is_fl_window(window) {
-        *(found as *mut bool) = true;
-        0
+unsafe fn title(window: H, class: bool) -> String {
+    let mut buf = [0u16; 512];
+    let n = if class {
+        GetClassNameW(window, buf.as_mut_ptr(), 512)
     } else {
-        1
+        GetWindowTextW(window, buf.as_mut_ptr(), 512)
+    };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+fn same_path(a: &Path, b: &Path) -> bool {
+    fl_plugin_manager_rust::plugin_database::plain_path(a)
+        && fl_plugin_manager_rust::plugin_database::plain_path(b)
+        && fl_plugin_manager_rust::path_key(a) == fl_plugin_manager_rust::path_key(b)
+}
+pub struct CatalogGuard {
+    mutex: H,
+    ready: H,
+}
+impl Drop for CatalogGuard {
+    fn drop(&mut self) {
+        unsafe {
+            ResetEvent(self.ready);
+            CloseHandle(self.ready);
+            CloseHandle(self.mutex);
+        }
     }
 }
-
-unsafe fn fl_is_open() -> bool {
-    let mut found = false;
-    EnumWindows(Some(find_fl_window), &mut found as *mut bool as isize);
-    found
+pub fn catalog_guard() -> Option<CatalogGuard> {
+    unsafe {
+        let mutex = CreateMutexW(std::ptr::null(), 0, wide(CATALOG).as_ptr());
+        if mutex == 0 {
+            return None;
+        }
+        if GetLastError() == 183 {
+            CloseHandle(mutex);
+            activate_catalog();
+            return None;
+        }
+        let ready = CreateEventW(std::ptr::null(), 1, 0, wide(READY).as_ptr());
+        if ready == 0 {
+            CloseHandle(mutex);
+            return None;
+        }
+        ResetEvent(ready);
+        Some(CatalogGuard { mutex, ready })
+    }
 }
-
-unsafe fn window_text(window: Handle, class: bool) -> String {
-    let mut buffer = [0u16; 512];
-    let count = if class {
-        GetClassNameW(window, buffer.as_mut_ptr(), buffer.len() as i32)
-    } else {
-        GetWindowTextW(window, buffer.as_mut_ptr(), buffer.len() as i32)
-    };
-    String::from_utf16_lossy(&buffer[..count.max(0) as usize])
-}
-
-unsafe fn update_hotkey(window: Handle) {
-    if OBSERVE.with(Cell::get) {
+pub fn set_ready(ready: bool) {
+    if crate::skin::demo_mode() {
         return;
     }
-    let should_register = hotkey_enabled(false, process_path(window).as_deref());
-    let registered = REGISTERED.with(Cell::get);
-    if should_register && !registered {
-        // Ctrl+Alt+P, with repeat suppressed.
-        if RegisterHotKey(0, HOTKEY_ID, CTRL_ALT_P.0, CTRL_ALT_P.1) != 0 {
-            REGISTERED.with(|v| v.set(true));
-        } else {
-            log(&format!("Hotkey registration failed: {}", GetLastError()));
+    unsafe {
+        let event = OpenEventW(2, 0, wide(READY).as_ptr());
+        if event != 0 {
+            if ready {
+                SetEvent(event);
+            } else {
+                ResetEvent(event);
+            }
+            CloseHandle(event);
         }
-    } else if !should_register && registered {
-        UnregisterHotKey(0, HOTKEY_ID);
-        REGISTERED.with(|v| v.set(false));
     }
 }
-
+unsafe fn catalog_window() -> H {
+    let window = FindWindowW(wide(CLASS).as_ptr(), std::ptr::null());
+    if window != 0
+        && process_path(window)
+            .zip(std::env::current_exe().ok())
+            .is_some_and(|(a, b)| same_path(&a, &b))
+    {
+        window
+    } else {
+        0
+    }
+}
+unsafe fn activate_catalog() -> bool {
+    let window = catalog_window();
+    if window == 0 {
+        return false;
+    }
+    PostMessageW(window, ACTIVATE_CATALOG, 0, 0) != 0
+}
 unsafe fn open_catalog() -> bool {
-    let existing = FindWindowW(wide("RustFlStyleCatalog").as_ptr(), std::ptr::null());
-    if existing != 0 {
-        ShowWindow(existing, if IsIconic(existing) != 0 { 9 } else { 5 });
-        SetForegroundWindow(existing);
-        return true;
-    }
-    std::env::current_exe()
-        .and_then(|path| std::process::Command::new(path).spawn())
-        .is_ok()
+    activate_catalog()
+        || std::env::current_exe()
+            .and_then(|path| std::process::Command::new(path).spawn())
+            .is_ok()
 }
-
+unsafe extern "system" fn fl_for_install(window: H, data: isize) -> i32 {
+    let (root, found) = &mut *(data as *mut (PathBuf, bool));
+    if IsWindowVisible(window) != 0
+        && process_path(window)
+            .is_some_and(|p| is_fl_process(&p) && p.parent().is_some_and(|d| same_path(d, root)))
+    {
+        *found = true;
+        return 0;
+    }
+    1
+}
+unsafe fn fl_open_for(manager: &Path) -> bool {
+    let Some(root) = manager.ancestors().nth(4) else {
+        return false;
+    };
+    let mut result = (root.to_owned(), false);
+    EnumWindows(Some(fl_for_install), &mut result as *mut _ as isize);
+    result.1
+}
+#[derive(Default)]
+struct IdleControls {
+    find: bool,
+    options: bool,
+    grid: bool,
+    busy: bool,
+}
+unsafe extern "system" fn idle_button(window: H, data: isize) -> i32 {
+    let state = &mut *(data as *mut IdleControls);
+    if IsWindowVisible(window) == 0 {
+        return 1;
+    }
+    let class = title(window, true).to_ascii_lowercase();
+    let caption = title(window, false).trim().to_ascii_lowercase();
+    if matches!(class.as_str(), "msctls_progress32" | "tprogressbar")
+        || caption.contains("scanning")
+        || caption.contains("stop scan")
+        || caption.contains("cancel scan")
+    {
+        state.busy = true;
+    }
+    if IsWindowEnabled(window) != 0
+        && caption == "find installed plugins"
+        && matches!(class.as_str(), "button" | "tbutton" | "tbitbtn")
+    {
+        state.find = true;
+    }
+    if IsWindowEnabled(window) != 0 {
+        state.options |= class == "tvectorpanel" && caption == "scan options";
+        state.grid |= class == "tquickstringgrid";
+    }
+    1
+}
+unsafe fn safe_to_close(window: H, expected: &Path) -> bool {
+    if IsWindow(window) == 0
+        || IsWindowVisible(window) == 0
+        || IsWindowEnabled(window) == 0
+        || GetAncestor(window, 2) != window
+        || GetLastActivePopup(window) != window
+        || !process_path(window)
+            .is_some_and(|p| same_path(&p, expected) && is_native_manager_process(&p))
+        || !is_manager_title(&title(window, false))
+        || !fl_open_for(expected)
+    {
+        return false;
+    }
+    let mut state = IdleControls::default();
+    EnumChildWindows(window, Some(idle_button), &mut state as *mut _ as isize);
+    is_idle_layout(
+        &title(window, true),
+        state.find,
+        state.options,
+        state.grid,
+        state.busy,
+    )
+}
 unsafe extern "system" fn on_event(
-    _hook: Handle,
+    _: H,
     event: u32,
-    window: Handle,
+    window: H,
     object: i32,
     child: i32,
-    _thread: u32,
-    _time: u32,
+    _: u32,
+    _: u32,
 ) {
-    if event == FOREGROUND {
-        update_hotkey(window);
-        return;
-    }
-    if event != OBJECT_SHOW
-        || window == 0
-        || object != 0
-        || child != 0
-        || GetAncestor(window, 2) != window
+    if event != SHOW || window == 0 || object != 0 || child != 0 || GetAncestor(window, 2) != window
     {
         return;
     }
     let Some(path) = process_path(window) else {
         return;
     };
-    let native_manager = is_native_manager_process(&path);
-    if !native_manager && !is_fl_process(&path) {
+    if !is_native_manager_process(&path) || !is_manager_title(&title(window, false)) {
         return;
     }
-    let title = window_text(window, false);
-    let class = window_text(window, true);
-    if native_manager && !OBSERVE.with(Cell::get) {
-        if let Some((owner, since)) = PENDING_CLOSE.with(Cell::get) {
-            if since.elapsed() > Duration::from_secs(10) {
-                PENDING_CLOSE.with(|v| v.set(None));
-            } else if is_scan_close_prompt(&title, &class) {
-                // Confirm only the scan prompt owned by the window we asked to close.
-                if GetWindow(window, 4) == owner {
-                    if PostMessageW(window, 0x111, 6, 0) != 0 {
-                        PENDING_CLOSE.with(|v| v.set(None));
-                        RETRY_CLOSE.with(|v| v.set(Some((owner, Instant::now()))));
-                        log("Confirmed startup scan cancellation for requested close");
-                    }
-                } else {
-                    log("Scan confirmation has a different owner; leaving it open");
-                }
-                return;
-            }
-        }
+    if OBSERVE.with(|v| *v.borrow()) {
+        log(&format!("Manager observed: {}", path.display()));
+        return;
     }
-    if OBSERVE.with(Cell::get) {
-        log(&format!(
-            "FL window shown: title={title:?}, class={class:?}"
-        ));
-    } else if should_replace_manager(&path, &title, || fl_is_open()) {
-        // Let FL create its own window, then request its normal close.
-        // Keep it open if launching the replacement fails.
-        if open_catalog() {
-            PENDING_CLOSE.with(|v| v.set(Some((window, Instant::now()))));
-            if PostMessageW(window, 0x10, 0, 0) != 0 {
-                log("Opened catalog and requested FL Plugin Manager close");
-            } else {
-                PENDING_CLOSE.with(|v| v.set(None));
-                log("Could not request FL Plugin Manager close");
-            }
-        } else {
-            log("Could not launch catalog; leaving FL window open");
-        }
+    if !fl_open_for(&path) {
+        return;
     }
+    PENDING.with(|p| {
+        let mut p = p.borrow_mut();
+        if !p.iter().any(|entry| entry.window == window) {
+            p.push(Pending {
+                window,
+                path,
+                start: Instant::now(),
+                launched: false,
+                closing: false,
+                idle_since: None,
+            });
+        }
+    });
 }
-
+unsafe fn process_pending() {
+    let event = OpenEventW(0x100000, 0, wide(READY).as_ptr());
+    let ready = event != 0 && WaitForSingleObject(event, 0) == 0 && catalog_window() != 0;
+    if event != 0 {
+        CloseHandle(event);
+    }
+    PENDING.with(|p| {
+        p.borrow_mut().retain_mut(|entry| {
+            if entry.start.elapsed() > Duration::from_secs(8) {
+                log("Replacement timed out; native window left open");
+                return false;
+            }
+            if entry.closing {
+                if IsWindow(entry.window) == 0 || IsWindowVisible(entry.window) == 0 {
+                    let catalog = catalog_window();
+                    if catalog != 0 {
+                        PostMessageW(catalog, ACTIVATE_CATALOG, 0, 0);
+                    }
+                    return false;
+                }
+                return true;
+            }
+            if !entry.launched {
+                entry.launched = open_catalog();
+                if !entry.launched {
+                    log("Could not launch catalog");
+                    return false;
+                }
+                return true;
+            }
+            if !ready || !safe_to_close(entry.window, &entry.path) {
+                entry.idle_since = None;
+                return true;
+            }
+            let idle_since = entry.idle_since.get_or_insert_with(Instant::now);
+            if idle_since.elapsed() < Duration::from_millis(500) {
+                return true;
+            }
+            if safe_to_close(entry.window, &entry.path)
+                && PostMessageW(entry.window, 0x10, 0, 0) != 0
+            {
+                log("Requested normal close after catalog became ready");
+                entry.closing = true;
+                return true;
+            } else {
+                log("Native window changed; left open");
+            }
+            false
+        })
+    });
+}
 unsafe fn run(observe: bool) {
-    OBSERVE.with(|v| v.set(observe));
-    let mutex = CreateMutexW(std::ptr::null(), 0, wide(MUTEX_NAME).as_ptr());
+    OBSERVE.with(|v| *v.borrow_mut() = observe);
+    let mutex = CreateMutexW(std::ptr::null(), 0, wide(BRIDGE).as_ptr());
     if mutex == 0 {
-        log("Cannot create bridge mutex");
         return;
     }
     if GetLastError() == 183 {
         CloseHandle(mutex);
         return;
     }
-    let stop = CreateEventW(std::ptr::null(), 1, 0, wide(STOP_NAME).as_ptr());
+    let stop = CreateEventW(std::ptr::null(), 1, 0, wide(STOP).as_ptr());
     if stop == 0 {
         CloseHandle(mutex);
-        log("Cannot create bridge stop event");
         return;
     }
-    let foreground_hook = SetWinEventHook(FOREGROUND, FOREGROUND, 0, Some(on_event), 0, 0, 0);
-    let show_hook = SetWinEventHook(OBJECT_SHOW, OBJECT_SHOW, 0, Some(on_event), 0, 0, 2);
-    let timer = SetTimer(0, 0, 500, std::ptr::null());
-    if foreground_hook != 0 && show_hook != 0 && timer != 0 {
+    let hook = SetWinEventHook(SHOW, SHOW, 0, Some(on_event), 0, 0, 2);
+    let timer = SetTimer(0, 0, 250, std::ptr::null());
+    if hook != 0 && timer != 0 {
         log(if observe {
             "Observer started"
         } else {
             "Bridge started"
         });
-        update_hotkey(GetForegroundWindow());
-        let mut message = Message::default();
-        while GetMessageW(&mut message, 0, 0, 0) > 0 {
-            if message.message == TIMER {
+        let mut msg = Message::default();
+        while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+            if msg.message == TIMER {
                 if WaitForSingleObject(stop, 0) == 0 {
                     break;
                 }
-                if let Some((window, since)) = RETRY_CLOSE.with(Cell::get) {
-                    if since.elapsed() >= Duration::from_millis(750) {
-                        RETRY_CLOSE.with(|v| v.set(None));
-                        if IsWindow(window) != 0
-                            && process_path(window).is_some_and(|p| is_native_manager_process(&p))
-                            && is_manager_title(&window_text(window, false))
-                        {
-                            PostMessageW(window, 0x10, 0, 0);
-                            log("Retried normal close after startup scan cancellation");
-                        }
-                    }
-                }
-            }
-            if message.message == HOTKEY && message.wparam == HOTKEY_ID as usize {
-                if hotkey_enabled(
-                    OBSERVE.with(Cell::get),
-                    process_path(GetForegroundWindow()).as_deref(),
-                ) && open_catalog()
-                {
-                    log("Opened catalog from FL hotkey");
-                }
+                process_pending();
             } else {
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
             }
         }
     } else {
-        log("Cannot install bridge event hooks or timer");
-    }
-    if REGISTERED.with(Cell::get) {
-        UnregisterHotKey(0, HOTKEY_ID);
-        REGISTERED.with(|v| v.set(false));
+        log("Cannot install bridge hook or timer");
     }
     if timer != 0 {
         KillTimer(0, timer);
     }
-    if foreground_hook != 0 {
-        UnhookWinEvent(foreground_hook);
-    }
-    if show_hook != 0 {
-        UnhookWinEvent(show_hook);
+    if hook != 0 {
+        UnhookWinEvent(hook);
     }
     CloseHandle(stop);
     CloseHandle(mutex);
-    log("Bridge stopped");
+    PENDING.with(|p| p.borrow_mut().clear());
 }
-
 pub fn handle_args() -> bool {
     let Some(arg) = std::env::args_os().nth(1) else {
         return false;
@@ -364,13 +442,13 @@ pub fn handle_args() -> bool {
         if arg == "--bridge" || arg == "--bridge-observe" {
             run(arg == "--bridge-observe");
         } else if arg == "--stop-bridge" {
-            let event = OpenEventW(2, 0, wide(STOP_NAME).as_ptr());
+            let event = OpenEventW(2, 0, wide(STOP).as_ptr());
             if event != 0 {
                 SetEvent(event);
                 CloseHandle(event);
             }
         } else if arg == "--bridge-status" {
-            let mutex = OpenMutexW(0x100000, 0, wide(MUTEX_NAME).as_ptr());
+            let mutex = OpenMutexW(0x100000, 0, wide(BRIDGE).as_ptr());
             if mutex != 0 {
                 CloseHandle(mutex);
             }

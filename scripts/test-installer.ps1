@@ -6,7 +6,7 @@ if (Test-Path -LiteralPath $localRustc) {
     $env:CARGO_HOME = Join-Path $root '.tools\cargo'
     $rustc = $localRustc
 } else { $rustc = (Get-Command rustc -ErrorAction Stop).Source }
-$env:FLRPM_CATALOG = (Resolve-Path -LiteralPath (Join-Path $root 'target\release\plugin-catalog.exe')).Path
+$env:FLRPM_CATALOG = (Resolve-Path -LiteralPath (Join-Path $root 'target\release\fl-rust-plugin-manager.exe')).Path
 $env:FLRPM_SCAN = (Resolve-Path -LiteralPath (Join-Path $root 'target\release\plugin-scan.exe')).Path
 $env:FLRPM_LICENSE = (Resolve-Path -LiteralPath (Join-Path $root 'LICENSE')).Path
 $env:FLRPM_VERSION = 'test'

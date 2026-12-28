@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.0
+
+- Added multi-selection with Ctrl, Shift, Select all and Clear.
+- Added bulk Star and Unstar with a file preview, backups and recovery.
+- Added matching against FL Studio's Installed database using binary paths and preset hashes.
+- Reworked the menu bridge to wait for the catalog and leave unrecognized or busy windows open. Removed the mandatory hotkey.
+- Verified the menu launch and catalog activation with FL Studio 2026.
+- Renamed the main executable to fl-rust-plugin-manager.exe.
+- Added uninstall previews for registered Windows products and reversible removal of verified standalone files.
+- Refresh FL favorites when the catalog is activated.
+
 ## 0.3.0
 
 - Renamed the application to FL Rust Plugin Manager.

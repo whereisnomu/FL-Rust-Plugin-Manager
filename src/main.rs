@@ -12,7 +12,11 @@ mod skin;
 fn main() {
     #[cfg(windows)]
     if !bridge::handle_args() {
-        skin::run();
+        if skin::demo_mode() {
+            skin::run();
+        } else if let Some(_catalog_guard) = bridge::catalog_guard() {
+            skin::run();
+        }
     }
     #[cfg(not(windows))]
     eprintln!(

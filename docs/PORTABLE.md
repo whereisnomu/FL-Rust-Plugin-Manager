@@ -1,14 +1,12 @@
-# FL Rust Plugin Manager — portable Windows release
+# FL Rust Plugin Manager — сборка Windows
 
-1. Extract the entire ZIP to a permanent folder.
-2. Run `plugin-catalog.exe` to open the catalog.
-3. To enable the FL bridge, run `scripts\install-bridge.ps1` from PowerShell in this folder.
-4. With FL Studio active, press Ctrl+Alt+P or select Add → Manage plugins.
-5. To remove the startup shortcut and stop the bridge, run `scripts\uninstall-bridge.ps1`.
+## Переносимая сборка
 
-The bridge is optional. Do not move the folder while its startup shortcut is installed.
-The app runs locally and stores settings under %LOCALAPPDATA%\RustPluginCatalog.
-FL Studio 2026 was tested. Older standard installation paths have automated tests,
-but live integration with each older FL version remains unverified.
+1. Распакуйте весь ZIP в постоянную папку.
+2. Запустите `fl-rust-plugin-manager.exe`.
+3. Для запуска через Add → Manage plugins выполните из папки архива `.\scripts\install-bridge.ps1` в PowerShell.
+4. Для отключения выполните `.\scripts\uninstall-bridge.ps1`.
 
-See README.md in the source repository for details and limitations.
+Не перемещайте папку после установки ярлыка моста. Настройки и резервные копии хранятся в `%LOCALAPPDATA%\RustPluginCatalog`. Горячая клавиша не требуется. Новый мост оставляет штатное окно открытым, если не может подтвердить безопасное закрытие.
+
+Для установщика из исходников используйте `scripts\build-installer.ps1`. Подробности и ограничения приведены в [README](../README.md).

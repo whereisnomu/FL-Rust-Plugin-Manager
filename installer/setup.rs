@@ -369,7 +369,7 @@ fn registrations(dir: &Path) -> Vec<(&'static str, &'static str, String)> {
         (
             RUN,
             RUN_NAME,
-            quote(&dir.join("plugin-catalog.exe"), "--bridge"),
+            quote(&dir.join("fl-rust-plugin-manager.exe"), "--bridge"),
         ),
         (UNINSTALL, "DisplayName", TITLE.into()),
         (UNINSTALL, "DisplayVersion", VERSION.into()),
@@ -409,7 +409,7 @@ fn check_bridge_owner(dir: &Path) -> Result<()> {
     if !bridge_running() {
         return Ok(());
     }
-    let expected = dir.join("plugin-catalog.exe");
+    let expected = dir.join("fl-rust-plugin-manager.exe");
     unsafe {
         let snap = CreateToolhelp32Snapshot(2, 0);
         if snap == -1 {
@@ -421,9 +421,9 @@ fn check_bridge_owner(dir: &Path) -> Result<()> {
         let mut found = false;
         while more != 0 {
             let end = entry.name.iter().position(|&x| x == 0).unwrap_or(260);
-            if String::from_utf16_lossy(&entry.name[..end])
-                .eq_ignore_ascii_case("plugin-catalog.exe")
-            {
+            let name = String::from_utf16_lossy(&entry.name[..end]);
+            if name.eq_ignore_ascii_case("fl-rust-plugin-manager.exe")
+                || name.eq_ignore_ascii_case("plugin-catalog.exe") {
                 let p = OpenProcess(0x1000, 0, entry.pid);
                 let mut buf = vec![0u16; 32768];
                 let mut len = buf.len() as u32;
@@ -489,7 +489,7 @@ fn stop_bridge(_: &Path) -> Result<()> {
 }
 fn payloads(setup: &[u8]) -> Vec<(&'static str, &[u8])> {
     vec![
-        ("plugin-catalog.exe", CATALOG),
+        ("fl-rust-plugin-manager.exe", CATALOG),
         ("plugin-scan.exe", SCANNER),
         ("LICENSE", LICENSE),
         ("Setup.exe", setup),
@@ -545,7 +545,7 @@ fn install_files(dir: &Path, setup: &[u8]) -> Result<()> {
 fn install(dir: &Path, setup: &[u8]) -> Result<()> {
     install_files(dir, setup)?;
     if !bridge_running() {
-        Command::new(dir.join("plugin-catalog.exe"))
+        Command::new(dir.join("fl-rust-plugin-manager.exe"))
             .arg("--bridge")
             .creation_flags(NO_WINDOW)
             .spawn()
@@ -640,7 +640,7 @@ fn run() -> Result<()> {
                 return Ok(());
             }
             install(&dir, &setup)?;
-            message("Installation complete. Open FL Studio and choose Add → Manage plugins, or press Ctrl+Alt+P.", 0x40);
+            message("Installation complete. Open FL Studio and choose Add → Manage plugins.", 0x40);
         }
         [arg] if arg == "--uninstall" => {
             if !same_path(&exe, &dir.join("Setup.exe")) {
@@ -756,7 +756,7 @@ mod tests {
     fn cleanup(dir: &Path) {
         if dir.exists() {
             for name in [
-                "plugin-catalog.exe",
+                "fl-rust-plugin-manager.exe",
                 "plugin-scan.exe",
                 "LICENSE",
                 "Setup.exe",
@@ -776,7 +776,7 @@ mod tests {
         install_files(&dir, setup).unwrap();
         assert_eq!(
             value(RUN, RUN_NAME).unwrap(),
-            Some(quote(&dir.join("plugin-catalog.exe"), "--bridge"))
+            Some(quote(&dir.join("fl-rust-plugin-manager.exe"), "--bridge"))
         );
         fs::write(dir.join("unrelated.txt"), b"keep").unwrap();
         finish_uninstall(&dir, setup).unwrap();
@@ -799,13 +799,13 @@ mod tests {
     fn foreign_files_and_registry_are_not_overwritten() {
         let dir = test_dir();
         fs::create_dir(&dir).unwrap();
-        fs::write(dir.join("plugin-catalog.exe"), b"foreign").unwrap();
+        fs::write(dir.join("fl-rust-plugin-manager.exe"), b"foreign").unwrap();
         assert!(install_files(&dir, b"setup").is_err());
         assert_eq!(
-            fs::read(dir.join("plugin-catalog.exe")).unwrap(),
+            fs::read(dir.join("fl-rust-plugin-manager.exe")).unwrap(),
             b"foreign"
         );
-        fs::remove_file(dir.join("plugin-catalog.exe")).unwrap();
+        fs::remove_file(dir.join("fl-rust-plugin-manager.exe")).unwrap();
         Key::open(RUN, true)
             .unwrap()
             .unwrap()

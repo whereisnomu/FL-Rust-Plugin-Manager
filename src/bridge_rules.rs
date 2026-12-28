@@ -12,7 +12,12 @@ pub fn is_manager_title(title: &str) -> bool {
     let title = title.trim().to_ascii_lowercase();
     title == "plugin manager"
         || title == "manage plugins"
-        || title.starts_with("fl studio plugin manager")
+        || title == "fl studio plugin manager"
+        || title
+            .strip_prefix("fl studio plugin manager v")
+            .is_some_and(|version| {
+                !version.is_empty() && version.chars().all(|c| c.is_ascii_digit() || c == '.')
+            })
 }
 
 pub fn is_native_manager_process(path: &Path) -> bool {
@@ -38,21 +43,17 @@ pub fn is_native_manager_process(path: &Path) -> bool {
             })
 }
 
-pub fn is_scan_close_prompt(title: &str, class: &str) -> bool {
-    class == "#32770"
-        && title.trim().to_ascii_lowercase().starts_with(
-            "the program is still scanning for plugins. are you sure you want to close",
-        )
-}
-
-pub const CTRL_ALT_P: (u32, u32) = (0x4000 | 1 | 2, 0x50);
-
-pub fn hotkey_enabled(observe: bool, foreground: Option<&Path>) -> bool {
-    !observe && foreground.is_some_and(is_fl_process)
-}
-
-pub fn should_replace_manager(path: &Path, title: &str, fl_open: impl FnOnce() -> bool) -> bool {
-    is_native_manager_process(path) && is_manager_title(title) && fl_open()
+/// Recognize the idle layout of FL's custom-drawn scanner without invoking controls.
+pub fn is_idle_layout(
+    form: &str,
+    find_button: bool,
+    options: bool,
+    grid: bool,
+    busy: bool,
+) -> bool {
+    form.eq_ignore_ascii_case("TFLStudioPluginScannerMainForm")
+        && (find_button || (options && grid))
+        && !busy
 }
 
 #[cfg(test)]
@@ -60,27 +61,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn add_manage_plugins_requires_native_window_and_visible_fl() {
-        let manager = Path::new(r"C:\FL Studio 21\System\Tools\Plugin Manager\PluginManager.exe");
-        for title in ["Manage plugins", "FL Studio Plugin Manager v1.8"] {
-            assert!(should_replace_manager(manager, title, || true));
-            assert!(!should_replace_manager(manager, title, || false));
-            for other in ["FL64.exe", "PluginManager.exe", "plugin-catalog.exe"] {
-                assert!(!should_replace_manager(Path::new(other), title, || true));
-            }
-        }
-        assert!(!should_replace_manager(manager, "Plugin Picker", || true));
+    fn idle_layout_rejects_unknown_and_busy_windows() {
+        let form = "TFLStudioPluginScannerMainForm";
+        assert!(is_idle_layout(form, false, true, true, false));
+        assert!(is_idle_layout(form, true, false, false, false));
+        assert!(!is_idle_layout(form, false, true, false, false));
+        assert!(!is_idle_layout(form, true, true, true, true));
+        assert!(!is_idle_layout("OtherForm", true, true, true, false));
     }
 
     #[test]
-    fn ctrl_alt_p_requires_foreground_fl_and_active_bridge() {
-        assert_eq!(CTRL_ALT_P, (0x4003, u32::from(b'P')));
-        for exe in ["FL.exe", "FL64.exe"] {
-            assert!(hotkey_enabled(false, Some(Path::new(exe))));
-            assert!(!hotkey_enabled(true, Some(Path::new(exe))));
+    fn add_manage_plugins_requires_native_window_and_visible_fl() {
+        let manager = Path::new(r"C:\FL Studio 21\System\Tools\Plugin Manager\PluginManager.exe");
+        for title in ["Manage plugins", "FL Studio Plugin Manager v1.8"] {
+            assert!(is_native_manager_process(manager) && is_manager_title(title));
+            for other in [
+                "FL64.exe",
+                "PluginManager.exe",
+                "fl-rust-plugin-manager.exe",
+            ] {
+                assert!(!is_native_manager_process(Path::new(other)));
+            }
         }
-        assert!(!hotkey_enabled(false, None));
-        assert!(!hotkey_enabled(false, Some(Path::new("editor.exe"))));
+        assert!(!is_manager_title("Plugin Picker"));
     }
 
     #[test]
@@ -124,15 +127,10 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_only_the_scan_close_confirmation() {
-        assert!(is_scan_close_prompt(
-            "The program is still scanning for plugins. Are you sure you want to close it now?",
-            "#32770"
-        ));
-        assert!(!is_scan_close_prompt("Close project?", "#32770"));
-        assert!(!is_scan_close_prompt(
-            "The program is still scanning for plugins. Are you sure you want to close it now?",
-            "TForm"
+    fn rejects_other_windows_with_similar_titles() {
+        assert!(!is_manager_title("FL Studio Plugin Manager - scanning"));
+        assert!(!is_manager_title(
+            "The program is still scanning for plugins"
         ));
     }
 }

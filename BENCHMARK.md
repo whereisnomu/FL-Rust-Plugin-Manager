@@ -5,7 +5,7 @@
 27.12.2026, Windows x64, release. На 128 синтетических PE-файлах VST3 первый обход занял 14,93 мс, повторные — 6,25, 5,88 и 5,84 мс. Списки путей совпали. Кеш файловой системы не очищался, поэтому первый обход означает отсутствие кеша каталога.
 
 ~~~powershell
-cargo test --release --locked --bin plugin-catalog measure_test_catalog_cache -- --ignored --nocapture
+cargo test --release --locked --bin fl-rust-plugin-manager measure_test_catalog_cache -- --ignored --nocapture
 ~~~
 
 ## Каталог с проверкой заголовков и экспортов
@@ -17,13 +17,13 @@ cargo test --release --locked --bin plugin-catalog measure_test_catalog_cache --
 Повторить измерение после первого запуска приложения можно командой
 
 ~~~powershell
-cargo test --release --locked --bin plugin-catalog measure_saved_catalog -- --ignored --nocapture
+cargo test --release --locked --bin fl-rust-plugin-manager measure_saved_catalog -- --ignored --nocapture
 ~~~
 
 Для измерения без сохранённого кеша
 
 ~~~powershell
-cargo test --release --locked --bin plugin-catalog measure_installed_catalog -- --ignored --nocapture
+cargo test --release --locked --bin fl-rust-plugin-manager measure_installed_catalog -- --ignored --nocapture
 ~~~
 
 Сравнения скорости со штатным FL Studio пока нет. Проверка экспортов выполняется статически и не подтверждает работоспособность плагина.

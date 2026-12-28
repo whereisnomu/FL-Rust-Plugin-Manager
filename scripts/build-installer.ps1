@@ -15,7 +15,7 @@ if (Test-Path -LiteralPath $localRustc) {
 $manifest = Get-Content -Raw (Join-Path $root 'Cargo.toml')
 if ($manifest -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw 'Version not found.' }
 $env:FLRPM_VERSION = $Matches[1]
-$env:FLRPM_CATALOG = (Resolve-Path -LiteralPath (Join-Path $root 'target\release\plugin-catalog.exe')).Path
+$env:FLRPM_CATALOG = (Resolve-Path -LiteralPath (Join-Path $root 'target\release\fl-rust-plugin-manager.exe')).Path
 $env:FLRPM_SCAN = (Resolve-Path -LiteralPath (Join-Path $root 'target\release\plugin-scan.exe')).Path
 $env:FLRPM_LICENSE = (Resolve-Path -LiteralPath (Join-Path $root 'LICENSE')).Path
 $dist = Join-Path $root 'dist'

@@ -1,11 +1,11 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$exe = Join-Path $root 'plugin-catalog.exe'
+$exe = Join-Path $root 'fl-rust-plugin-manager.exe'
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
-    $exe = Join-Path $root 'target\release\plugin-catalog.exe'
+    $exe = Join-Path $root 'target\release\fl-rust-plugin-manager.exe'
 }
 $startup = [Environment]::GetFolderPath('Startup')
-$shortcutPath = Join-Path $startup 'PatchRadar FL Bridge.lnk'
+$shortcutPath = Join-Path $startup 'FL Rust Plugin Manager Bridge.lnk'
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
     throw 'Build the release executable first with scripts\build.ps1.'
 }
@@ -20,7 +20,7 @@ $shortcut = $shell.CreateShortcut($shortcutPath)
 $shortcut.TargetPath = $exe
 $shortcut.Arguments = '--bridge'
 $shortcut.WorkingDirectory = Split-Path -Parent $exe
-$shortcut.Description = 'PatchRadar FL integration bridge'
+$shortcut.Description = 'FL Rust Plugin Manager integration bridge'
 $shortcut.Save()
 Start-Process -FilePath $exe -ArgumentList '--bridge' -WindowStyle Hidden
 Write-Output "Installed $shortcutPath"

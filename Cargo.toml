@@ -1,14 +1,14 @@
 [package]
 name = "fl-plugin-manager-rust"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.85"
 description = "FL Rust Plugin Manager: offline Windows audio plugin catalog with an optional FL Studio bridge"
 license = "MIT"
-repository = "https://github.com/whereisnomu/PatchRadar-FL"
+repository = "https://github.com/whereisnomu/FL-Rust-Plugin-Manager"
 
 [[bin]]
-name = "plugin-catalog"
+name = "fl-rust-plugin-manager"
 path = "src/main.rs"
 
 [[bin]]

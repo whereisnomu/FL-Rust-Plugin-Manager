@@ -1,8 +1,10 @@
 use crate::plugin_info::{binary_path, inspect, Inspection};
 use fl_plugin_manager_rust::{
-    canonical_root, default_roots, discover_fl_installations, path_key, scan, search_key, Format,
+    canonical_root, default_roots, discover_fl_installations, favorites, path_key,
+    plugin_database::{self, Database},
+    quarantine, scan, search_key, uninstall, Format,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -88,6 +90,12 @@ extern "system" {
     fn DefWindowProcW(h: H, m: u32, w: usize, l: isize) -> isize;
     fn LoadCursorW(h: H, name: *const u16) -> H;
     fn ShowWindow(h: H, cmd: i32) -> i32;
+    fn SetForegroundWindow(h: H) -> i32;
+    fn GetForegroundWindow() -> H;
+    fn GetWindowThreadProcessId(h: H, process: *mut u32) -> u32;
+    fn AttachThreadInput(from: u32, to: u32, attach: i32) -> i32;
+    fn BringWindowToTop(h: H) -> i32;
+    fn IsIconic(h: H) -> i32;
     fn UpdateWindow(h: H) -> i32;
     fn GetMessageW(m: *mut Message, h: H, a: u32, b: u32) -> i32;
     fn TranslateMessage(m: *const Message) -> i32;
@@ -96,6 +104,12 @@ extern "system" {
     fn PostMessageW(h: H, m: u32, w: usize, l: isize) -> i32;
     fn SendMessageW(h: H, m: u32, w: usize, l: isize) -> isize;
     fn GetClientRect(h: H, r: *mut Rect) -> i32;
+    fn GetWindowRect(h: H, r: *mut Rect) -> i32;
+    fn GetSystemMetrics(index: i32) -> i32;
+    fn EnableWindow(h: H, enabled: i32) -> i32;
+    fn DestroyWindow(h: H) -> i32;
+    fn IsWindow(h: H) -> i32;
+    fn IsDialogMessageW(h: H, m: *mut Message) -> i32;
     fn ScreenToClient(h: H, p: *mut Point) -> i32;
     fn InvalidateRect(h: H, r: *const Rect, erase: i32) -> i32;
     fn BeginPaint(h: H, p: *mut Paint) -> H;
@@ -114,6 +128,12 @@ extern "system" {
     fn GetDpiForSystem() -> u32;
     fn SetProcessDpiAwarenessContext(ctx: H) -> i32;
     fn MessageBoxW(h: H, text: *const u16, title: *const u16, flags: u32) -> i32;
+    fn GetKeyState(key: i32) -> i16;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentThreadId() -> u32;
 }
 #[repr(C)]
 struct Paint {
@@ -126,6 +146,7 @@ struct Paint {
 }
 #[link(name = "gdi32")]
 extern "system" {
+    fn GetStockObject(index: i32) -> H;
     fn CreateSolidBrush(c: u32) -> H;
     fn DeleteObject(h: H) -> i32;
     fn CreateCompatibleDC(dc: H) -> H;
@@ -157,6 +178,10 @@ extern "system" {
     fn Ellipse(dc: H, l: i32, t: i32, r: i32, b: i32) -> i32;
     fn CreatePen(style: i32, width: i32, color: u32) -> H;
 }
+
+thread_local! {
+    static PREVIEW_ACCEPTED: Cell<bool> = const { Cell::new(false) };
+}
 #[link(name = "kernel32")]
 extern "system" {
     fn GetModuleHandleW(s: *const u16) -> H;
@@ -165,6 +190,7 @@ extern "system" {
 extern "system" {
     fn SHBrowseForFolderW(b: *mut Browse) -> *mut c_void;
     fn SHGetPathFromIDListEx(id: *const c_void, path: *mut u16, size: u32, flags: u32) -> i32;
+    fn SHGetFolderPathW(owner: H, folder: i32, token: H, flags: u32, path: *mut u16) -> i32;
 }
 #[link(name = "ole32")]
 extern "system" {
@@ -189,6 +215,9 @@ const MOVE: u32 = 0x200;
 const WHEEL: u32 = 0x20a;
 const KEY: u32 = 0x100;
 const SCANNED: u32 = 0x8001;
+const ACTIVATE_CATALOG: u32 = 0x8003;
+const FAVORITES_REFRESHED: u32 = 0x8004;
+const UNINSTALL_DONE: u32 = 0x8005;
 const DPI_CHANGED: u32 = 0x2e0;
 const BG: u32 = 0x00515a5e;
 const PANEL: u32 = 0x003b4549;
@@ -440,10 +469,14 @@ fn demo_rows() -> Vec<Row> {
     .collect()
 }
 type Cache = HashMap<String, (u64, Option<SystemTime>, Inspection)>;
+type FavoritesRefresh = (PathBuf, Option<Database>, HashSet<String>, Option<String>);
 struct ScanData {
     rows: Vec<Row>,
     errors: Vec<String>,
     cache: Cache,
+    database: Option<Database>,
+    favorites: HashSet<String>,
+    db_error: Option<String>,
 }
 struct App {
     hwnd: H,
@@ -461,8 +494,13 @@ struct App {
     rows: Vec<Row>,
     visible: Vec<usize>,
     selected: usize,
+    selected_rows: HashSet<usize>,
+    anchor: Option<usize>,
     scroll: usize,
     favorites: HashSet<String>,
+    db_root: PathBuf,
+    database: Option<Database>,
+    db_error: Option<String>,
     options: [bool; 8],
     plugin_tab: bool,
     query: String,
@@ -473,6 +511,8 @@ struct App {
     descending: bool,
     dragging: bool,
     receiver: Option<Receiver<ScanData>>,
+    favorites_receiver: Option<Receiver<FavoritesRefresh>>,
+    uninstall_receiver: Option<Receiver<String>>,
 }
 thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) }; }
 
@@ -482,8 +522,13 @@ fn config() -> Option<PathBuf> {
     }
     std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("RustPluginCatalog"))
 }
-fn demo_mode() -> bool {
+pub(crate) fn demo_mode() -> bool {
     std::env::args_os().any(|arg| arg == "--demo")
+        || (cfg!(debug_assertions)
+            && std::env::current_exe().ok().is_some_and(|p| {
+                p.file_stem()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("fl-rust-plugin-manager-demo"))
+            }))
 }
 fn load(name: &str) -> String {
     config()
@@ -572,6 +617,20 @@ fn find_fl() -> PathBuf {
         .collect();
     discover_fl_installations(&bases).pop().unwrap_or_default()
 }
+fn default_database() -> PathBuf {
+    let saved = load("skin-fl-db.txt");
+    if !saved.is_empty() {
+        return PathBuf::from(saved.trim());
+    }
+    let mut buf = vec![0u16; 32768];
+    let ok = unsafe { SHGetFolderPathW(0, 5, 0, 0, buf.as_mut_ptr()) };
+    if ok != 0 {
+        return PathBuf::new();
+    }
+    let end = buf.iter().position(|v| *v == 0).unwrap_or(buf.len());
+    PathBuf::from(String::from_utf16_lossy(&buf[..end]))
+        .join("Image-Line/FL Studio/Presets/Plugin database")
+}
 fn initial_roots(fl: &Path) -> Vec<Root> {
     let mut roots = Vec::new();
     if !fl.as_os_str().is_empty() {
@@ -602,7 +661,7 @@ fn command_roots() -> Result<Vec<Root>, String> {
         }
         if arg != "--root" {
             return Err(
-                "FL Rust Plugin Manager\nUsage: plugin-catalog.exe [--demo | --root FOLDER ...]"
+                "FL Rust Plugin Manager\nUsage: fl-rust-plugin-manager.exe [--demo | --root FOLDER ...]"
                     .into(),
             );
         }
@@ -675,6 +734,9 @@ fn scan_rows(roots: Vec<Root>, options: [bool; 8], mut cache: Cache) -> ScanData
             cache.insert(key, (stamp.0, stamp.1, info));
             info
         };
+        if (c.format == Format::Vst3 && !options[4]) || (info.bits == "32" && !options[5]) {
+            continue;
+        }
         let format = if native.is_some() {
             "FL"
         } else if c.format == Format::Vst3 {
@@ -704,32 +766,13 @@ fn scan_rows(roots: Vec<Root>, options: [bool; 8], mut cache: Cache) -> ScanData
             .cmp(&b.name.to_lowercase())
             .then_with(|| a.path.cmp(&b.path))
     });
-    if options[4] || options[5] {
-        let mut merged: Vec<Row> = Vec::new();
-        for row in rows {
-            let match_at = merged.iter().position(|old| {
-                old.name.eq_ignore_ascii_case(&row.name)
-                    && old.format != "FL"
-                    && row.format != "FL"
-                    && ((options[4] && old.format != row.format && old.bits == row.bits)
-                        || (options[5] && old.format == row.format && old.bits != row.bits))
-            });
-            if let Some(i) = match_at {
-                if (row.format == "VST3", row.bits == "64")
-                    > (merged[i].format == "VST3", merged[i].bits == "64")
-                {
-                    merged[i] = row;
-                }
-            } else {
-                merged.push(row);
-            }
-        }
-        rows = merged;
-    }
     ScanData {
         rows,
         errors: result.errors,
         cache,
+        database: None,
+        favorites: HashSet::new(),
+        db_error: None,
     }
 }
 fn choose(owner: H) -> Option<PathBuf> {
@@ -770,13 +813,13 @@ impl Layout {
         self.h - 268
     }
     fn table(&self) -> Rect {
-        rect(320, 35, self.w - 10, self.h - 45)
+        rect(320, 35, self.w - 10, self.h - 72)
     }
     fn body(&self) -> Rect {
-        rect(320, 54, self.w - 23, self.h - 45)
+        rect(320, 54, self.w - 23, self.h - 72)
     }
     fn page(&self) -> usize {
-        ((self.h - 99) / 19).max(1) as usize
+        ((self.h - 126) / 19).max(1) as usize
     }
     fn cols(&self) -> [i32; 9] {
         let available = self.w - 342;
@@ -857,6 +900,8 @@ impl App {
             }
         });
         self.selected = usize::MAX;
+        self.selected_rows.clear();
+        self.anchor = None;
         self.scroll = 0;
         invalidate(self.hwnd);
     }
@@ -869,20 +914,37 @@ impl App {
         if self.scanning {
             return;
         }
+        self.favorites_receiver = None;
+        crate::bridge::set_ready(false);
         self.scanning = true;
         let roots = self.roots.clone();
         let options = self.options;
         let hwnd = self.hwnd;
+        let db_root = self.db_root.clone();
+        let fl = self.fl.clone();
         let cache = std::mem::take(&mut self.cache);
         let (tx, rx) = mpsc::channel();
         self.receiver = Some(rx);
         std::thread::spawn(move || {
-            let data = std::panic::catch_unwind(|| scan_rows(roots, options, cache))
-                .unwrap_or_else(|_| ScanData {
-                    rows: Vec::new(),
-                    errors: vec!["The scan failed unexpectedly. Please try again.".into()],
-                    cache: HashMap::new(),
-                });
+            let data = std::panic::catch_unwind(|| {
+                let mut data = scan_rows(roots, options, cache);
+                match Database::read(&db_root, &fl) {
+                    Ok(db) => {
+                        data.favorites = favorites::starred_paths(&db_root, &db);
+                        data.database = Some(db);
+                    }
+                    Err(e) => data.db_error = Some(e.to_string()),
+                }
+                data
+            })
+            .unwrap_or_else(|_| ScanData {
+                rows: Vec::new(),
+                errors: vec!["The scan failed unexpectedly. Please try again.".into()],
+                cache: HashMap::new(),
+                database: None,
+                favorites: HashSet::new(),
+                db_error: Some("Catalog scan failed".into()),
+            });
             let _ = tx.send(data);
             unsafe {
                 PostMessageW(hwnd, SCANNED, 0, 0);
@@ -890,17 +952,69 @@ impl App {
         });
         invalidate(self.hwnd);
     }
-    fn toggle_favorite(&mut self, index: usize) {
-        if let Some(row) = self.visible.get(index).and_then(|i| self.rows.get(*i)) {
-            let key = path_key(&row.path);
-            if !self.favorites.remove(&key) {
-                self.favorites.insert(key);
-            }
-            let mut values: Vec<_> = self.favorites.iter().cloned().collect();
-            values.sort();
-            save("favorites.txt", &values.join("\n"));
-            invalidate(self.hwnd);
+    fn refresh_favorites(&mut self) {
+        if demo_mode() || self.scanning || self.favorites_receiver.is_some() {
+            return;
         }
+        let root = self.db_root.clone();
+        let fl = self.fl.clone();
+        let hwnd = self.hwnd;
+        let (tx, rx) = mpsc::channel();
+        self.favorites_receiver = Some(rx);
+        std::thread::spawn(move || {
+            let result = match Database::read(&root, &fl) {
+                Ok(db) => {
+                    let stars = favorites::starred_paths(&root, &db);
+                    (root, Some(db), stars, None)
+                }
+                Err(e) => (root, None, HashSet::new(), Some(e.to_string())),
+            };
+            let _ = tx.send(result);
+            unsafe {
+                PostMessageW(hwnd, FAVORITES_REFRESHED, 0, 0);
+            }
+        });
+    }
+    fn select(&mut self, index: usize, ctrl: bool, shift: bool) {
+        let Some(&row) = self.visible.get(index) else {
+            return;
+        };
+        if shift {
+            let anchor = self.anchor.unwrap_or(index).min(self.visible.len() - 1);
+            if !ctrl {
+                self.selected_rows.clear();
+            }
+            for &i in &self.visible[anchor.min(index)..=anchor.max(index)] {
+                self.selected_rows.insert(i);
+            }
+        } else if ctrl {
+            if !self.selected_rows.remove(&row) {
+                self.selected_rows.insert(row);
+            }
+            self.anchor = Some(index);
+        } else {
+            self.selected_rows.clear();
+            self.selected_rows.insert(row);
+            self.anchor = Some(index);
+        }
+        self.selected = index;
+        invalidate(self.hwnd);
+    }
+    fn select_all(&mut self) {
+        self.selected_rows = self.visible.iter().copied().collect();
+        self.selected = if self.visible.is_empty() {
+            usize::MAX
+        } else {
+            0
+        };
+        self.anchor = (!self.visible.is_empty()).then_some(0);
+        invalidate(self.hwnd);
+    }
+    fn clear_selection(&mut self) {
+        self.selected_rows.clear();
+        self.selected = usize::MAX;
+        self.anchor = None;
+        invalidate(self.hwnd);
     }
     fn clamp_scroll(&mut self) {
         self.scroll = self
@@ -978,7 +1092,7 @@ impl App {
                 }
                 c.text(
                     rect(20, 295, 294, 320),
-                    "Click the star to mark a favorite",
+                    "Ctrl / Shift to select multiple",
                     MUTED,
                     0,
                 );
@@ -996,6 +1110,20 @@ impl App {
                 );
             } else {
                 c.text(rect(20, 140, 294, 165), "Select a plugin", LIGHT, 0);
+            }
+            c.text(rect(20, 395, 294, 418), "FL Plugin database", LIGHT, 0);
+            c.fit(
+                rect(20, 418, 294, 441),
+                &self.db_root.to_string_lossy(),
+                MUTED,
+                0,
+            );
+            c.frame(rect(20, 447, 153, 473), PANEL, EDGE);
+            c.text(rect(20, 447, 153, 473), "Choose folder", LIGHT, 1);
+            c.frame(rect(158, 447, 294, 473), PANEL, EDGE);
+            c.text(rect(158, 447, 294, 473), "Restore backup", LIGHT, 1);
+            if let Some(error) = &self.db_error {
+                c.fit(rect(20, 477, 294, 500), error, GOLD, 0);
             }
         } else {
             c.section(rect(12, 117, 302, 178), "FL Studio folder", 110);
@@ -1062,8 +1190,8 @@ impl App {
                 "Rescan previously verified plugins",
                 "Rescan plugins with errors",
                 "Try to prevent popup windows",
-                "Combine VST and VST3 versions of a plugin",
-                "Combine 32 and 64 bit versions of a plugin",
+                "Show VST3 plugins",
+                "Show 32 bit plugins",
                 "Always rescan Waves plugins",
             ];
             for (i, label) in labels.iter().enumerate() {
@@ -1100,7 +1228,7 @@ impl App {
             let y = 54 + line as i32 * 19;
             c.fill(
                 rect(320, y, w - 23, y + 19),
-                if self.scroll + line == self.selected {
+                if self.selected_rows.contains(&index) {
                     0x00534432
                 } else if line % 2 == 0 {
                     ROW
@@ -1129,10 +1257,10 @@ impl App {
                 );
             }
         }
-        c.fill(rect(w - 23, 35, w - 10, h - 45), HEAD);
+        c.fill(rect(w - 23, 35, w - 10, h - 72), HEAD);
         c.text(rect(w - 23, 35, w - 10, 52), "⌃", MUTED, 1);
-        c.text(rect(w - 23, h - 63, w - 10, h - 45), "⌄", MUTED, 1);
-        let track = (h - 119).max(1);
+        c.text(rect(w - 23, h - 90, w - 10, h - 72), "⌄", MUTED, 1);
+        let track = (h - 146).max(1);
         let thumb =
             (track * page as i32 / self.visible.len().max(page) as i32).clamp(20, track.max(20));
         let max = self.visible.len().saturating_sub(page).max(1);
@@ -1147,7 +1275,22 @@ impl App {
         } else {
             format!("{} of {} plugins", self.visible.len(), self.rows.len())
         };
-        c.text(rect(320, h - 39, 600, h - 12), &status, LIGHT, 0);
+        for (x, right, label) in [
+            (320, 410, "Select all"),
+            (414, 480, "Clear"),
+            (484, 551, "Star"),
+            (555, 630, "Unstar"),
+            (634, 735, "Uninstall"),
+        ] {
+            c.frame(rect(x, h - 68, right, h - 43), PANEL, EDGE);
+            c.text(rect(x, h - 68, right, h - 43), label, LIGHT, 1);
+        }
+        c.fit(
+            rect(320, h - 39, w - 252, h - 12),
+            &format!("{status} · {} selected", self.selected_rows.len()),
+            LIGHT,
+            0,
+        );
         c.text(rect(w - 246, h - 39, w - 217, h - 12), "Find", LIGHT, 0);
         c.frame(rect(w - 216, h - 38, w - 10, h - 14), PANEL, EDGE);
     }
@@ -1209,6 +1352,28 @@ fn topmost(h: H, on: bool) {
         SetWindowPos(h, if on { -1 } else { -2 }, 0, 0, 0, 0, 0x13);
     }
 }
+
+unsafe fn activate_catalog(h: H) {
+    ShowWindow(h, if IsIconic(h) != 0 { 9 } else { 5 });
+    SetWindowPos(h, 0, 0, 0, 0, 0, 0x43);
+    if SetForegroundWindow(h) == 0 && GetForegroundWindow() != h {
+        let foreground = GetForegroundWindow();
+        let thread = GetWindowThreadProcessId(foreground, std::ptr::null_mut());
+        let current = GetCurrentThreadId();
+        let attached =
+            thread != 0 && thread != current && AttachThreadInput(current, thread, 1) != 0;
+        BringWindowToTop(h);
+        SetForegroundWindow(h);
+        if attached {
+            AttachThreadInput(current, thread, 0);
+        }
+    }
+    crate::bridge::log(if GetForegroundWindow() == h {
+        "Catalog activated"
+    } else {
+        "Windows did not grant catalog foreground focus"
+    });
+}
 fn read_edit(h: H) -> String {
     unsafe {
         let len = GetWindowTextLengthW(h).max(0) as usize;
@@ -1233,6 +1398,661 @@ enum Action {
     Maximize,
     Top(bool),
     Errors,
+    Favorite(Option<usize>, bool),
+    DbFolder,
+    Restore,
+    Uninstall,
+}
+
+unsafe fn message(h: H, title: &str, body: &str, flags: u32) -> i32 {
+    MessageBoxW(h, wide(body).as_ptr(), wide(title).as_ptr(), flags)
+}
+
+unsafe extern "system" fn preview_proc(h: H, msg: u32, wp: usize, lp: isize) -> isize {
+    match msg {
+        COMMAND if wp & 0xffff == 1 || wp & 0xffff == 2 => {
+            PREVIEW_ACCEPTED.with(|v| v.set(wp & 0xffff == 1));
+            DestroyWindow(h);
+            0
+        }
+        0x10 => {
+            DestroyWindow(h);
+            0
+        }
+        _ => DefWindowProcW(h, msg, wp, lp),
+    }
+}
+
+/// Show the complete immutable operation plan in a scrollable, cancelable window.
+unsafe fn confirm_preview(owner: H, title: &str, text: &str) -> bool {
+    static REGISTERED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let instance = GetModuleHandleW(std::ptr::null());
+    let class_name = wide("FlRustFavoritesPreview");
+    if !*REGISTERED.get_or_init(|| {
+        let class = Class {
+            style: 0,
+            proc: Some(preview_proc),
+            extra: 0,
+            wnd_extra: 0,
+            instance,
+            icon: 0,
+            cursor: LoadCursorW(0, 32512usize as *const u16),
+            background: 16,
+            menu: std::ptr::null(),
+            name: class_name.as_ptr(),
+        };
+        RegisterClassW(&class) != 0
+    }) {
+        return false;
+    }
+    let dpi = GetDpiForWindow(owner).max(96);
+    let mut bounds = Rect::default();
+    GetWindowRect(owner, &mut bounds);
+    let width = scale(780, dpi).min(GetSystemMetrics(0) - 24).max(320);
+    let height = scale(480, dpi).min(GetSystemMetrics(1) - 48).max(240);
+    let x =
+        ((bounds.left + bounds.right - width) / 2).clamp(0, (GetSystemMetrics(0) - width).max(0));
+    let y =
+        ((bounds.top + bounds.bottom - height) / 2).clamp(0, (GetSystemMetrics(1) - height).max(0));
+    PREVIEW_ACCEPTED.with(|v| v.set(false));
+    let dialog = CreateWindowExW(
+        1,
+        class_name.as_ptr(),
+        wide(title).as_ptr(),
+        0x80c80000,
+        x,
+        y,
+        width,
+        height,
+        owner,
+        0,
+        instance,
+        std::ptr::null(),
+    );
+    if dialog == 0 {
+        return false;
+    }
+    let mut client = Rect::default();
+    GetClientRect(dialog, &mut client);
+    let margin = scale(12, dpi);
+    let button_w = scale(100, dpi);
+    let button_h = scale(30, dpi);
+    let bottom = client.bottom - margin - button_h;
+    let edit = CreateWindowExW(
+        0x200,
+        wide("EDIT").as_ptr(),
+        wide("").as_ptr(),
+        0x50b108c4,
+        margin,
+        margin,
+        client.right - margin * 2,
+        bottom - margin * 2,
+        dialog,
+        0,
+        instance,
+        std::ptr::null(),
+    );
+    let cancel = CreateWindowExW(
+        0,
+        wide("BUTTON").as_ptr(),
+        wide("Cancel").as_ptr(),
+        0x50010000,
+        client.right - margin - button_w,
+        bottom,
+        button_w,
+        button_h,
+        dialog,
+        2,
+        instance,
+        std::ptr::null(),
+    );
+    let apply = CreateWindowExW(
+        0,
+        wide("BUTTON").as_ptr(),
+        wide("Apply").as_ptr(),
+        0x50010000,
+        client.right - margin * 2 - button_w * 2,
+        bottom,
+        button_w,
+        button_h,
+        dialog,
+        1,
+        instance,
+        std::ptr::null(),
+    );
+    if edit == 0 || cancel == 0 || apply == 0 {
+        DestroyWindow(dialog);
+        return false;
+    }
+    let font = GetStockObject(17);
+    for control in [edit, cancel, apply] {
+        SendMessageW(control, 0x30, font as usize, 1);
+    }
+    SendMessageW(edit, 0x00c5, 0x7ffffffe, 0);
+    SendMessageW(
+        edit,
+        0x000c,
+        0,
+        wide(&text.replace('\n', "\r\n")).as_ptr() as isize,
+    );
+    EnableWindow(owner, 0);
+    ShowWindow(dialog, 5);
+    SetFocus(cancel);
+    let mut msg: Message = std::mem::zeroed();
+    while IsWindow(dialog) != 0 {
+        let result = GetMessageW(&mut msg, 0, 0, 0);
+        if result <= 0 {
+            DestroyWindow(dialog);
+            if result == 0 {
+                PostQuitMessage(msg.wp as i32);
+            }
+            break;
+        }
+        if IsDialogMessageW(dialog, &mut msg) == 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    EnableWindow(owner, 1);
+    SetFocus(owner);
+    PREVIEW_ACCEPTED.with(Cell::get)
+}
+
+unsafe fn favorite_action(h: H, single: Option<usize>, star: bool) {
+    let snapshot = APP.with(|c| {
+        let state = c.borrow();
+        let a = state.as_ref()?;
+        if a.scanning {
+            return None;
+        }
+        let rows: Vec<_> = if let Some(i) = single {
+            a.visible
+                .get(i)
+                .and_then(|r| a.rows.get(*r))
+                .map(|r| vec![r.path.clone()])
+                .unwrap_or_default()
+        } else {
+            a.visible
+                .iter()
+                .filter(|r| a.selected_rows.contains(r))
+                .map(|r| a.rows[*r].path.clone())
+                .collect()
+        };
+        Some((
+            a.db_root.clone(),
+            a.fl.clone(),
+            a.database.clone(),
+            a.db_error.clone(),
+            rows,
+        ))
+    });
+    let Some((root, fl, db, error, paths)) = snapshot else {
+        return;
+    };
+    if paths.is_empty() {
+        message(h, "Favorites", "Select one or more plugins first.", 0x40);
+        return;
+    }
+    if demo_mode() {
+        APP.with(|c| {
+            if let Some(a) = c.borrow_mut().as_mut() {
+                for path in paths {
+                    if star {
+                        a.favorites.insert(path_key(&path));
+                    } else {
+                        a.favorites.remove(&path_key(&path));
+                    }
+                }
+                invalidate(h);
+            }
+        });
+        return;
+    }
+    let Some(db) = db else {
+        message(
+            h,
+            "FL Plugin database",
+            &format!(
+                "{}\nOpen Plugin → Choose folder to select the FL Plugin database.",
+                error.unwrap_or_else(|| "FL Plugin database is unavailable.".into())
+            ),
+            0x30,
+        );
+        return;
+    };
+    let plan = match favorites::plan(&root, &db, &paths, star) {
+        Ok(p) => p,
+        Err(e) => {
+            message(h, "Favorites", &e.to_string(), 0x10);
+            return;
+        }
+    };
+    if plan.items.is_empty() {
+        let details = if plan.skipped.is_empty() {
+            "No changes are needed.".into()
+        } else {
+            plan.skipped.join("\n")
+        };
+        message(h, "Favorites", &details, 0x40);
+        return;
+    }
+    let mut preview = format!(
+        "{} {} favorite file(s) in the FL user database?\n\n",
+        if star { "Add" } else { "Remove" },
+        plan.items.len()
+    );
+    for item in &plan.items {
+        preview.push_str(&format!("{}\n", item.path.display()));
+    }
+    if !plan.skipped.is_empty() {
+        preview.push_str(&format!("\nSkipped {} plugin(s).\n", plan.skipped.len()));
+        for error in &plan.skipped {
+            preview.push_str(&format!("{error}\n"));
+        }
+    }
+    if !star {
+        preview.push_str("\nA backup will be created before removal.");
+    }
+    if !confirm_preview(h, "Confirm FL favorites", &preview) {
+        return;
+    }
+    // FL or another process may have changed the database while the preview was open.
+    let refreshed = Database::read(&root, &fl).and_then(|database| {
+        let next = favorites::plan(&root, &database, &paths, star)?;
+        let mut old_items = plan.items.clone();
+        let mut new_items = next.items;
+        old_items.sort_by(|a, b| a.path.cmp(&b.path).then(a.hash.cmp(&b.hash)));
+        new_items.sort_by(|a, b| a.path.cmp(&b.path).then(a.hash.cmp(&b.hash)));
+        let mut old_skipped = plan.skipped.clone();
+        let mut new_skipped = next.skipped;
+        old_skipped.sort();
+        new_skipped.sort();
+        if old_items != new_items || old_skipped != new_skipped {
+            return Err(std::io::Error::other(
+                "The FL database changed after the preview. Please review the selection again.",
+            ));
+        }
+        Ok(database)
+    });
+    let db = match refreshed {
+        Ok(database) => database,
+        Err(e) => {
+            message(h, "Favorites", &e.to_string(), 0x30);
+            APP.with(|c| {
+                if let Some(a) = c.borrow_mut().as_mut() {
+                    a.start();
+                }
+            });
+            return;
+        }
+    };
+    let result = if star {
+        config()
+            .ok_or_else(|| std::io::Error::other("No journal location available"))
+            .and_then(|base| {
+                favorites::star(&root, &db, &paths, &plan.items, &base.join("backups"))
+            })
+            .map(|n| format!("Added {n} favorite file(s)."))
+    } else {
+        config()
+            .ok_or_else(|| std::io::Error::other("No backup location available"))
+            .and_then(|base| favorites::unstar(&root, &base.join("backups"), &plan.items))
+            .map(|dir| format!("Favorites removed. Backup:\n{}", dir.display()))
+    };
+    match result {
+        Ok(text) => {
+            message(h, "Favorites", &text, 0x40);
+        }
+        Err(e) => {
+            message(h, "Favorites", &format!("Operation stopped: {e}"), 0x10);
+        }
+    }
+    // Reload even after an error, since a partial operation may have completed.
+    APP.with(|c| {
+        if let Some(a) = c.borrow_mut().as_mut() {
+            a.start();
+        }
+    });
+}
+
+unsafe fn database_folder(h: H) {
+    let Some(path) = choose(h) else { return };
+    if !plugin_database::valid_root(&path) {
+        message(
+            h,
+            "FL Plugin database",
+            "Select the Plugin database folder containing Installed, Effects and Generators.",
+            0x30,
+        );
+        return;
+    }
+    if demo_mode() {
+        return;
+    }
+    save("skin-fl-db.txt", &path.to_string_lossy());
+    APP.with(|c| {
+        if let Some(a) = c.borrow_mut().as_mut() {
+            a.db_root = path;
+            a.database = None;
+            a.favorites.clear();
+            a.start();
+        }
+    });
+}
+
+enum Removal {
+    Product(uninstall::Product, Vec<(String, PathBuf)>),
+    File(PathBuf, String),
+}
+
+fn protected_plugin(path: &Path, fl: &Path) -> bool {
+    let key = path_key(path);
+    if key.contains("/image-line/fl studio ") || key.contains("/image-line/fl studio/") {
+        return true;
+    }
+    let system = std::env::var_os("SystemRoot").map(PathBuf::from);
+    std::iter::once(fl.to_owned()).chain(system).any(|root| {
+        if root.as_os_str().is_empty() {
+            return false;
+        }
+        let root = path_key(&root);
+        key == root || key.starts_with(&format!("{}/", root.trim_end_matches('/')))
+    })
+}
+
+unsafe fn uninstall_action(h: H) {
+    let snapshot = APP.with(|c| {
+        let state = c.borrow();
+        let a = state.as_ref()?;
+        if a.scanning || a.uninstall_receiver.is_some() {
+            return None;
+        }
+        let rows: Vec<_> = a
+            .visible
+            .iter()
+            .filter(|i| a.selected_rows.contains(i))
+            .map(|i| a.rows[*i].clone())
+            .collect();
+        Some((rows, a.fl.clone(), a.db_root.clone(), a.database.clone()))
+    });
+    let Some((rows, fl, db_root, db)) = snapshot else {
+        return;
+    };
+    if rows.is_empty() {
+        message(h, "Uninstall", "Select one or more plugins first.", 0x40);
+        return;
+    }
+    if demo_mode() {
+        message(
+            h,
+            "Uninstall",
+            "Demo mode never changes installed plugins.",
+            0x40,
+        );
+        return;
+    }
+    let Some(base) = config() else {
+        message(h, "Uninstall", "The backup folder is unavailable.", 0x10);
+        return;
+    };
+    let products = uninstall::products();
+    let mut jobs: Vec<Removal> = Vec::new();
+    let mut skipped = Vec::new();
+    let mut preview = String::from(
+        "Review the selected plugins before continuing.\n\
+        A vendor uninstaller may remove the entire product or suite, including other formats.\n\
+        Close FL Studio and other audio hosts before uninstalling.\n\n",
+    );
+    let mut paths = Vec::new();
+    for row in rows {
+        let path = row.path;
+        if row.format == "FL" || protected_plugin(&path, &fl) || !plugin_database::plain_path(&path)
+        {
+            skipped.push(format!("{} — FL, system or linked path", path.display()));
+            continue;
+        }
+        match uninstall::match_product(&row.name, &path, &products) {
+            Err(e) => skipped.push(format!("{} — {e}", path.display())),
+            Ok(Some(product)) => {
+                if let Some(Removal::Product(_, entries)) = jobs
+                    .iter_mut()
+                    .find(|j| matches!(j, Removal::Product(p, _) if p == product))
+                {
+                    entries.push((row.name, path.clone()));
+                } else {
+                    jobs.push(Removal::Product(
+                        product.clone(),
+                        vec![(row.name, path.clone())],
+                    ));
+                }
+                paths.push(path);
+            }
+            Ok(None) => {
+                // Only an individually verified, standalone binary is eligible for reversible removal.
+                let info = inspect(&path, row.format == "VST3", true);
+                if !path.is_file() || info.status != "export" {
+                    skipped.push(format!("{} — no unique vendor uninstaller; bundles and unverified files are left untouched", path.display()));
+                    continue;
+                }
+                match quarantine::fingerprint(&path) {
+                    Ok(hash) => {
+                        jobs.push(Removal::File(path.clone(), hash));
+                        paths.push(path);
+                    }
+                    Err(e) => skipped.push(format!("{} — {e}", path.display())),
+                }
+            }
+        }
+    }
+    for job in &jobs {
+        match job {
+            Removal::Product(product, entries) => {
+                preview.push_str(&format!("Vendor product: {}\n", product.name));
+                if let Some(code) = &product.msi_code {
+                    preview.push_str(&format!("Windows Installer: {code}\n"));
+                } else {
+                    preview.push_str(&format!("Registered command: {}\n", product.command));
+                }
+                for (_, p) in entries { preview.push_str(&format!("  {}\n", p.display())); }
+                preview.push('\n');
+            }
+            Removal::File(path, _) => preview.push_str(&format!(
+                "Standalone file: {}\n  Back up and remove this file only. Other product data may remain.\n\n", path.display())),
+        }
+    }
+    if !skipped.is_empty() {
+        preview.push_str("Skipped:\n");
+        for s in &skipped {
+            preview.push_str(&format!("{s}\n"));
+        }
+    }
+    if jobs.is_empty() {
+        confirm_preview(h, "No supported uninstall action", &preview);
+        return;
+    }
+    let favorite_items = db
+        .as_ref()
+        .and_then(|db| favorites::plan(&db_root, db, &paths, false).ok())
+        .map(|p| p.items)
+        .unwrap_or_default();
+    if !favorite_items.is_empty() {
+        preview.push_str(
+            "\nAfter a plugin disappears, remove its matching FL favorites with a backup:\n",
+        );
+        for item in &favorite_items {
+            preview.push_str(&format!("  {}\n", item.path.display()));
+        }
+    }
+    preview.push_str(&format!(
+        "\nStandalone backups: {}\n",
+        base.join("uninstall-backups").display()
+    ));
+    if !confirm_preview(h, "Confirm plugin removal", &preview) {
+        return;
+    }
+    let (tx, rx) = mpsc::channel();
+    APP.with(|c| {
+        if let Some(a) = c.borrow_mut().as_mut() {
+            a.uninstall_receiver = Some(rx);
+        }
+    });
+    std::thread::spawn(move || {
+        let mut results = Vec::new();
+        let mut removed = Vec::new();
+        for job in jobs {
+            match job {
+                Removal::Product(product, entries) => {
+                    let current = uninstall::products();
+                    let valid = entries.iter().all(|(name, path)| {
+                        uninstall::match_product(name, path, &current)
+                            .ok()
+                            .flatten()
+                            == Some(&product)
+                    });
+                    if !valid {
+                        results.push(format!("{} — registration changed; skipped", product.name));
+                        continue;
+                    }
+                    match uninstall::launch(&product) {
+                        Ok(code) => results.push(format!(
+                            "{} — uninstaller exited with code {code}",
+                            product.name
+                        )),
+                        Err(e) => results.push(format!("{} — {e}", product.name)),
+                    }
+                    removed.extend(entries.into_iter().map(|(_, p)| p).filter(|p| !p.exists()));
+                }
+                Removal::File(path, hash) => {
+                    let vst3 = path
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("vst3"));
+                    if protected_plugin(&path, &fl) || inspect(&path, vst3, true).status != "export"
+                    {
+                        results.push(format!("{} — plugin changed; skipped", path.display()));
+                        continue;
+                    }
+                    match quarantine::quarantine(&path, &hash, &base.join("uninstall-backups")) {
+                        Ok(dir) => {
+                            results.push(format!(
+                                "Removed {}. Backup: {}",
+                                path.display(),
+                                dir.display()
+                            ));
+                            removed.push(path);
+                        }
+                        Err(e) => results.push(format!("{} — {e}", path.display())),
+                    }
+                }
+            }
+        }
+        if !removed.is_empty() && !favorite_items.is_empty() {
+            let cleanup = Database::read(&db_root, &fl)
+                .and_then(|db| favorites::plan(&db_root, &db, &removed, false))
+                .and_then(|plan| {
+                    let items: Vec<_> = plan
+                        .items
+                        .into_iter()
+                        .filter(|i| favorite_items.contains(i))
+                        .collect();
+                    if items.is_empty() {
+                        return Ok(None);
+                    }
+                    favorites::unstar(&db_root, &base.join("backups"), &items).map(Some)
+                });
+            match cleanup {
+                Ok(Some(dir)) => {
+                    results.push(format!("FL favorites backed up to {}", dir.display()))
+                }
+                Ok(None) => {}
+                Err(e) => results.push(format!("FL favorites were not fully updated: {e}")),
+            }
+        }
+        results.push("Refresh the catalog after any vendor uninstaller finishes.".into());
+        let _ = tx.send(results.join("\n\n"));
+        PostMessageW(h, UNINSTALL_DONE, 0, 0);
+    });
+    invalidate(h);
+}
+
+unsafe fn restore_backup(h: H) {
+    if demo_mode() {
+        return;
+    }
+    let Some(dir) = choose(h) else { return };
+    if config().is_some_and(|p| dir.parent() == Some(p.join("uninstall-backups").as_path()))
+        && plugin_database::plain_path(&dir)
+    {
+        if message(
+            h,
+            "Restore plugin",
+            &format!(
+                "Restore the standalone plugin from {}? Existing files will never be overwritten.",
+                dir.display()
+            ),
+            0x124,
+        ) == 6
+        {
+            match quarantine::restore(&dir) {
+                Ok(path) => {
+                    message(
+                        h,
+                        "Restore plugin",
+                        &format!("Restored {}", path.display()),
+                        0x40,
+                    );
+                }
+                Err(e) => {
+                    message(h, "Restore plugin", &e.to_string(), 0x10);
+                }
+            }
+            APP.with(|c| {
+                if let Some(a) = c.borrow_mut().as_mut() {
+                    a.start();
+                }
+            });
+        }
+        return;
+    }
+    let Some(base) = config().map(|p| p.join("backups")) else {
+        return;
+    };
+    if dir.parent() != Some(base.as_path()) || !plugin_database::plain_path(&dir) {
+        message(
+            h,
+            "Restore backup",
+            &format!("Choose an operation folder inside:\n{}", base.display()),
+            0x30,
+        );
+        return;
+    }
+    let root = APP
+        .with(|c| c.borrow().as_ref().map(|a| a.db_root.clone()))
+        .unwrap_or_default();
+    if message(
+        h,
+        "Restore backup",
+        &format!(
+            "Restore missing favorites from {}?\nExisting files will not be overwritten.",
+            dir.display()
+        ),
+        0x124,
+    ) != 6
+    {
+        return;
+    }
+    match favorites::restore(&root, &dir) {
+        Ok(n) => {
+            message(h, "Restore backup", &format!("Restored {n} file(s)."), 0x40);
+        }
+        Err(e) => {
+            message(h, "Restore backup", &e.to_string(), 0x10);
+        }
+    }
+    APP.with(|c| {
+        if let Some(a) = c.borrow_mut().as_mut() {
+            a.start();
+        }
+    });
 }
 impl App {
     fn click(&mut self, x: i32, y: i32) -> Action {
@@ -1255,6 +2075,10 @@ impl App {
             self.options[0] = !self.options[0];
             self.persist();
             self.start();
+        } else if self.plugin_tab && inside(rect(20, 447, 153, 473), x, y) && !self.scanning {
+            return Action::DbFolder;
+        } else if self.plugin_tab && inside(rect(158, 447, 294, 473), x, y) && !self.scanning {
+            return Action::Restore;
         } else if !self.plugin_tab && inside(rect(18, 142, 55, 174), x, y) && !self.scanning {
             return Action::FlFolder;
         } else if !self.plugin_tab && inside(rect(12, 185, 61, 208), x, y) && !self.scanning {
@@ -1304,22 +2128,40 @@ impl App {
                 }
                 self.filter();
             }
-        } else if !self.errors.is_empty() && inside(rect(320, self.h - 39, 650, self.h - 10), x, y)
+        } else if inside(rect(320, self.h - 68, 410, self.h - 43), x, y) {
+            self.select_all();
+        } else if inside(rect(414, self.h - 68, 480, self.h - 43), x, y) {
+            self.clear_selection();
+        } else if inside(rect(484, self.h - 68, 551, self.h - 43), x, y) && !self.scanning {
+            return Action::Favorite(None, true);
+        } else if inside(rect(555, self.h - 68, 630, self.h - 43), x, y) && !self.scanning {
+            return Action::Favorite(None, false);
+        } else if inside(rect(634, self.h - 68, 735, self.h - 43), x, y)
+            && !self.scanning
+            && self.uninstall_receiver.is_none()
+        {
+            return Action::Uninstall;
+        } else if !self.errors.is_empty() && inside(rect(320, self.h - 39, 550, self.h - 10), x, y)
         {
             return Action::Errors;
         } else if inside(self.layout().body(), x, y) {
             let i = self.scroll + ((y - 54) / 19) as usize;
             if i < self.visible.len() {
-                self.selected = i;
-                if x < 345 {
-                    self.toggle_favorite(i);
+                if x < 345 && !self.scanning {
+                    let row = &self.rows[self.visible[i]];
+                    return Action::Favorite(
+                        Some(i),
+                        !self.favorites.contains(&path_key(&row.path)),
+                    );
                 }
+                let keys = unsafe { (GetKeyState(0x11) < 0, GetKeyState(0x10) < 0) };
+                self.select(i, keys.0, keys.1);
             }
         } else if inside(rect(self.w - 23, 35, self.w - 10, self.h - 45), x, y) {
             let max = self.visible.len().saturating_sub(self.layout().page());
             if y < 54 {
                 self.scroll = self.scroll.saturating_sub(1);
-            } else if y >= self.h - 63 {
+            } else if y >= self.h - 90 {
                 self.scroll = (self.scroll + 1).min(max);
             } else {
                 self.dragging = true;
@@ -1333,7 +2175,7 @@ impl App {
         Action::None
     }
     fn drag_scroll(&mut self, y: i32) {
-        let track = (self.h - 119).max(1);
+        let track = (self.h - 146).max(1);
         let max = self.visible.len().saturating_sub(self.layout().page());
         self.scroll = (((y - 54).clamp(0, track) as usize) * max / track as usize).min(max);
         invalidate(self.hwnd);
@@ -1351,32 +2193,50 @@ impl App {
         }
         invalidate(self.hwnd);
     }
-    fn key(&mut self, key: usize) {
+    fn key(&mut self, key: usize) -> Action {
+        let ctrl = unsafe { GetKeyState(0x11) < 0 };
+        let shift = unsafe { GetKeyState(0x10) < 0 };
+        if ctrl && key == b'A' as usize {
+            self.select_all();
+            return Action::None;
+        }
+        if key == 0x1b {
+            self.clear_selection();
+            return Action::None;
+        }
         if key == 9 {
             unsafe {
                 SetFocus(self.edit);
             }
-            return;
+            return Action::None;
         }
         if self.visible.is_empty() {
-            return;
+            return Action::None;
+        }
+        if key == 0x20 && !self.scanning && self.selected < self.visible.len() {
+            let row = &self.rows[self.visible[self.selected]];
+            return Action::Favorite(
+                Some(self.selected),
+                !self.favorites.contains(&path_key(&row.path)),
+            );
         }
         if self.selected == usize::MAX {
-            self.selected = 0;
-            invalidate(self.hwnd);
-            return;
+            self.select(0, false, false);
+            return Action::None;
         }
-        match key {
-            0x26 => self.selected = self.selected.saturating_sub(1),
-            0x28 => self.selected = (self.selected + 1).min(self.visible.len() - 1),
-            0x21 => self.selected = self.selected.saturating_sub(self.layout().page()),
-            0x22 => {
-                self.selected = (self.selected + self.layout().page()).min(self.visible.len() - 1)
-            }
-            0x24 => self.selected = 0,
-            0x23 => self.selected = self.visible.len() - 1,
-            0x20 => self.toggle_favorite(self.selected),
-            _ => return,
+        let next = match key {
+            0x26 => self.selected.saturating_sub(1),
+            0x28 => (self.selected + 1).min(self.visible.len() - 1),
+            0x21 => self.selected.saturating_sub(self.layout().page()),
+            0x22 => (self.selected + self.layout().page()).min(self.visible.len() - 1),
+            0x24 => 0,
+            0x23 => self.visible.len() - 1,
+            _ => return Action::None,
+        };
+        if ctrl && !shift {
+            self.selected = next;
+        } else {
+            self.select(next, false, shift);
         }
         if self.selected < self.scroll {
             self.scroll = self.selected;
@@ -1385,6 +2245,7 @@ impl App {
             self.scroll = self.selected + 1 - self.layout().page();
         }
         invalidate(self.hwnd);
+        Action::None
     }
     fn accept_folder(&mut self, action: Action, path: PathBuf) {
         match action {
@@ -1443,10 +2304,14 @@ impl App {
             self.rows = data.rows;
             self.errors = data.errors;
             self.cache = data.cache;
+            self.database = data.database;
+            self.favorites = data.favorites;
+            self.db_error = data.db_error;
             save_cache(&self.cache);
         }
         self.scanning = false;
         self.filter();
+        crate::bridge::set_ready(true);
     }
 }
 
@@ -1480,6 +2345,78 @@ unsafe fn paint_window(h: H) {
 }
 unsafe extern "system" fn wnd(h: H, msg: u32, wp: usize, lp: isize) -> isize {
     match msg {
+        0x0006 if wp & 0xffff != 0 => {
+            APP.with(|c| {
+                if let Ok(mut state) = c.try_borrow_mut() {
+                    if let Some(a) = state.as_mut() {
+                        a.refresh_favorites();
+                    }
+                }
+            });
+            DefWindowProcW(h, msg, wp, lp)
+        }
+        FAVORITES_REFRESHED => {
+            APP.with(|c| {
+                if let Ok(mut state) = c.try_borrow_mut() {
+                    if let Some(a) = state.as_mut() {
+                        let data = a
+                            .favorites_receiver
+                            .as_ref()
+                            .and_then(|r| r.try_recv().ok());
+                        if let Some((root, db, stars, error)) = data {
+                            a.favorites_receiver = None;
+                            if root == a.db_root && !a.scanning {
+                                a.database = db;
+                                a.favorites = stars;
+                                a.db_error = error;
+                                invalidate(h);
+                            }
+                        }
+                    }
+                }
+            });
+            0
+        }
+        UNINSTALL_DONE => {
+            let result = APP.with(|c| {
+                let mut state = c.borrow_mut();
+                let a = state.as_mut()?;
+                let result = a.uninstall_receiver.take()?.try_recv().ok();
+                a.start();
+                result
+            });
+            if let Some(result) = result {
+                message(h, "Plugin removal", &result, 0x40);
+            }
+            0
+        }
+        0x0010
+            if APP.with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|s| s.as_ref().map(|a| a.uninstall_receiver.is_some()))
+                    .unwrap_or(false)
+            }) =>
+        {
+            message(
+                h,
+                "Plugin removal",
+                "Wait for the current uninstaller to finish.",
+                0x40,
+            );
+            0
+        }
+        ACTIVATE_CATALOG => {
+            activate_catalog(h);
+            APP.with(|c| {
+                if let Ok(mut state) = c.try_borrow_mut() {
+                    if let Some(a) = state.as_mut() {
+                        a.refresh_favorites();
+                    }
+                }
+            });
+            0
+        }
         CREATE => {
             let dpi = GetDpiForWindow(h).max(96);
             let font = make_font(dpi, 14);
@@ -1559,11 +2496,7 @@ unsafe extern "system" fn wnd(h: H, msg: u32, wp: usize, lp: isize) -> isize {
             for (i, b) in saved.bytes().take(8).enumerate() {
                 options[i] = b == b'1';
             }
-            let mut favorites: HashSet<String> = load("favorites.txt")
-                .lines()
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect();
+            let mut favorites = HashSet::new();
             if demo_mode() {
                 for row in demo_rows().iter().step_by(3) {
                     favorites.insert(path_key(&row.path));
@@ -1586,8 +2519,17 @@ unsafe extern "system" fn wnd(h: H, msg: u32, wp: usize, lp: isize) -> isize {
                 rows: Vec::new(),
                 visible: Vec::new(),
                 selected: 0,
+                selected_rows: HashSet::new(),
+                anchor: None,
                 scroll: 0,
                 favorites,
+                db_root: if demo_mode() {
+                    PathBuf::new()
+                } else {
+                    default_database()
+                },
+                database: None,
+                db_error: None,
                 options,
                 plugin_tab: false,
                 query: String::new(),
@@ -1598,6 +2540,8 @@ unsafe extern "system" fn wnd(h: H, msg: u32, wp: usize, lp: isize) -> isize {
                 descending: false,
                 dragging: false,
                 receiver: None,
+                favorites_receiver: None,
+                uninstall_receiver: None,
             };
             place_edit(&app);
             let on = app.options[7];
@@ -1762,6 +2706,10 @@ unsafe extern "system" fn wnd(h: H, msg: u32, wp: usize, lp: isize) -> isize {
                     ShowWindow(h, if IsZoomed(h) != 0 { 9 } else { 3 });
                 }
                 Action::Top(on) => topmost(h, on),
+                Action::Favorite(index, star) => favorite_action(h, index, star),
+                Action::DbFolder => database_folder(h),
+                Action::Restore => restore_backup(h),
+                Action::Uninstall => uninstall_action(h),
                 Action::Errors => {
                     let details = APP.with(|c| {
                         c.borrow()
@@ -1825,13 +2773,17 @@ unsafe extern "system" fn wnd(h: H, msg: u32, wp: usize, lp: isize) -> isize {
             0
         }
         KEY => {
-            APP.with(|c| {
+            let action = APP.with(|c| {
                 if let Ok(mut s) = c.try_borrow_mut() {
                     if let Some(a) = s.as_mut() {
-                        a.key(wp);
+                        return a.key(wp);
                     }
                 }
+                Action::None
             });
+            if let Action::Favorite(index, star) = action {
+                favorite_action(h, index, star);
+            }
             0
         }
         SCANNED => {
@@ -1867,7 +2819,11 @@ pub fn run() {
         let com = CoInitializeEx(std::ptr::null(), 2);
         let instance = GetModuleHandleW(std::ptr::null());
         EDIT_BRUSH = CreateSolidBrush(rgb(PANEL));
-        let name = wide("RustFlStyleCatalog");
+        let name = wide(if demo_mode() {
+            "FlRustPluginManagerDemo"
+        } else {
+            "RustFlStyleCatalog"
+        });
         let class = Class {
             style: 3,
             proc: Some(wnd),

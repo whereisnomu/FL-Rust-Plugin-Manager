@@ -18,7 +18,7 @@ try {
         & $cargo @arguments
         if ($LASTEXITCODE -ne 0) { throw "Cargo failed with exit code $LASTEXITCODE" }
     }
-    Write-Output (Join-Path $root 'target\release\plugin-catalog.exe')
+    Write-Output (Join-Path $root 'target\release\fl-rust-plugin-manager.exe')
 } finally {
     Pop-Location
 }
