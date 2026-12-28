@@ -189,16 +189,15 @@ impl Database {
                 continue;
             };
             // Only use the preset paired with this metadata in Installed.
-            if !preset.starts_with(&installed)
-                || path_key(&preset) != path_key(&nfo.with_extension("fst"))
-            {
+            let paired_preset = nfo.with_extension("fst");
+            if path_key(&preset) != path_key(&paired_preset) {
                 continue;
             }
-            let Ok(data) = read_preset(&preset) else {
+            let Ok(data) = read_preset(&paired_preset) else {
                 continue;
             };
             let preset_hash = crate::favorites::digest(&data);
-            let Ok(relative) = preset.strip_prefix(&installed) else {
+            let Ok(relative) = paired_preset.strip_prefix(&installed) else {
                 continue;
             };
             let Some(folder) = relative
@@ -222,7 +221,7 @@ impl Database {
                 .to_owned();
             records.push(Record {
                 binary,
-                preset,
+                preset: paired_preset,
                 kind,
                 name,
                 preset_hash,

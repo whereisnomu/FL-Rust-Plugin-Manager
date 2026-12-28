@@ -1,0 +1,157 @@
+[
+  {
+    "id": "C-001",
+    "text": "В сообщении S-004 четыре FLUX не появились после сканирования.",
+    "assessment": "supported",
+    "confidence": "medium",
+    "applicability": "Статический поиск может показать файл кандидатом. Причина пропуска в FL неизвестна.",
+    "test": "Тесты обхода файлов, вложенных и повторных корней; реальная загрузка не проверяется.",
+    "evidence": [
+      {
+        "source_id": "S-004",
+        "relation": "supports",
+        "locator": "Первый пост, FLUX и версии"
+      },
+      {
+        "source_id": "S-002",
+        "relation": "context",
+        "locator": "Manage plugins, Find installed plugins"
+      }
+    ]
+  },
+  {
+    "id": "C-002",
+    "text": "В S-005 автор сообщает об исчезновении звёзд после глубокой проверки.",
+    "assessment": "supported",
+    "confidence": "medium",
+    "applicability": "Общий пресет не позволяет однозначно определить владельца. Изменение Installed может скрыть отметку без удаления файла.",
+    "test": "shared_preset_does_not_mark_multiple_binaries_as_favorites; bulk_star_unstar_and_restore_are_reversible",
+    "evidence": [
+      {
+        "source_id": "S-005",
+        "relation": "supports",
+        "locator": "Первый пост, deep scan"
+      },
+      {
+        "source_id": "S-002",
+        "relation": "context",
+        "locator": "Rescan previously verified plugins"
+      }
+    ]
+  },
+  {
+    "id": "C-003",
+    "text": "В S-006 автор видит удалённые плагины в Insert/Replace.",
+    "assessment": "supported",
+    "confidence": "medium",
+    "applicability": "Удаление бинарника не доказывает, что пресет можно удалить. Автоочистка чужих записей не выполняется.",
+    "test": "Проверка сохранности чужих файлов и отказа при конфликте в favorites.rs",
+    "evidence": [
+      {
+        "source_id": "S-006",
+        "relation": "supports",
+        "locator": "Первый пост, Insert/Replace"
+      },
+      {
+        "source_id": "S-001",
+        "relation": "context",
+        "locator": "Installing Plugins, steps 2–3"
+      }
+    ]
+  },
+  {
+    "id": "C-004",
+    "text": "В S-007 окно не отвечало при наблюдаемой активности OneDrive.",
+    "assessment": "supported",
+    "confidence": "low",
+    "applicability": "Причина не установлена. Мост должен оставлять неизвестные и занятые окна открытыми.",
+    "test": "bridge_rules::tests::idle_layout_rejects_unknown_and_busy_windows",
+    "evidence": [
+      {
+        "source_id": "S-007",
+        "relation": "supports",
+        "locator": "Первый пост и ответ автора"
+      },
+      {
+        "source_id": "S-002",
+        "relation": "context",
+        "locator": "User data folder"
+      }
+    ]
+  },
+  {
+    "id": "C-005",
+    "text": "S-008 связывает незавершённое сканирование с пользовательскими путями.",
+    "assessment": "supported",
+    "confidence": "low",
+    "applicability": "Причина цикла в FL не доказана. Наш обход пропускает ссылки и повторные корни.",
+    "test": "tests::skips_directory_links_when_available; overlapping_roots_do_not_duplicate_results",
+    "evidence": [
+      {
+        "source_id": "S-008",
+        "relation": "supports",
+        "locator": "Пост и ответ автора об удалении путей"
+      },
+      {
+        "source_id": "S-002",
+        "relation": "context",
+        "locator": "Plugin search paths"
+      }
+    ]
+  },
+  {
+    "id": "C-006",
+    "text": "В S-009 пользователь сообщает о дубликатах в категориях Browser.",
+    "assessment": "supported",
+    "confidence": "low",
+    "applicability": "Статический каталог не определяет тип плагина загрузкой. Одноимённые записи не объединяются автоматически.",
+    "test": "Требуется проверка классификации в FL; сопоставление проверяется тестами favorites.rs.",
+    "evidence": [
+      {
+        "source_id": "S-009",
+        "relation": "supports",
+        "locator": "Пост и дополнение об исправлении"
+      },
+      {
+        "source_id": "S-003",
+        "relation": "context",
+        "locator": "Solution 1, type and rescan"
+      }
+    ]
+  },
+  {
+    "id": "C-007",
+    "text": "В S-011 автор оценивает сканирование при добавлении одного плагина более чем в десять минут.",
+    "assessment": "supported",
+    "confidence": "low",
+    "applicability": "Время штатной проверки и статического обхода несопоставимо без одинакового набора и критериев.",
+    "test": "Запустить plugin-scan --bench на временном наборе; сообщить число кандидатов и ошибки.",
+    "evidence": [
+      {
+        "source_id": "S-011",
+        "relation": "supports",
+        "locator": "First post, scan duration"
+      },
+      {
+        "source_id": "S-002",
+        "relation": "context",
+        "locator": "Rescan previously verified plugins"
+      }
+    ]
+  },
+  {
+    "id": "C-008",
+    "text": "Image-Line перечисляет исправления 22528 и 22519 в 2026.1.4.",
+    "assessment": "supported",
+    "confidence": "high",
+    "applicability": "Исправление касается FL. Наш каталог не проверяет тип загрузкой и не исправляет код FL.",
+    "test": "Проверить отказ сопоставления при неполной и неоднозначной метадате; реальные исправления требуют FL.",
+    "evidence": [
+      {
+        "source_id": "S-012",
+        "relation": "supports",
+        "locator": "Maintenance Update, Fixes 22528 and 22519"
+      }
+    ]
+  }
+]

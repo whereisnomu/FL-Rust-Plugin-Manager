@@ -1,6 +1,8 @@
 use crate::plugin_info::{binary_path, inspect, Inspection};
 use fl_plugin_manager_rust::{
-    canonical_root, default_roots, discover_fl_installations, favorites, path_key,
+    canonical_root, default_roots, discover_fl_installations,
+    discovery::{new_first, Discovery},
+    favorites, path_key,
     plugin_database::{self, Database},
     quarantine, scan, search_key, uninstall, Format,
 };
@@ -9,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 type H = isize;
 type Proc = unsafe extern "system" fn(H, u32, usize, isize) -> isize;
@@ -227,6 +229,9 @@ const LIGHT: u32 = 0x00d6d9d9;
 const MUTED: u32 = 0x00a4afb3;
 const ROW: u32 = 0x00313c40;
 const ROW2: u32 = 0x002f393d;
+const NEW_ROW: u32 = 0x00483f33;
+const NEW_ACCENT: u32 = 0x00e5a152;
+const NEW_TEXT: u32 = 0x00ffd194;
 const HEAD: u32 = 0x00242c2f;
 const BLUE: u32 = 0x001379c8;
 const GOLD: u32 = 0x00ffca6e;
@@ -498,6 +503,7 @@ struct App {
     anchor: Option<usize>,
     scroll: usize,
     favorites: HashSet<String>,
+    discovery: Discovery,
     db_root: PathBuf,
     database: Option<Database>,
     db_error: Option<String>,
@@ -505,6 +511,8 @@ struct App {
     plugin_tab: bool,
     query: String,
     scanning: bool,
+    clear_on_scan: bool,
+    last_scan: Option<Instant>,
     errors: Vec<String>,
     cache: Cache,
     sort: usize,
@@ -879,6 +887,11 @@ impl App {
             .map(|(i, _)| i)
             .collect();
         let col = self.sort;
+        let is_new: Vec<_> = self
+            .rows
+            .iter()
+            .map(|r| self.discovery.is_new(&path_key(&r.path)))
+            .collect();
         self.visible.sort_by(|&a, &b| {
             let value = |r: &Row| -> String {
                 match col {
@@ -893,11 +906,7 @@ impl App {
                 }
             };
             let order = value(&self.rows[a]).cmp(&value(&self.rows[b]));
-            if self.descending {
-                order.reverse()
-            } else {
-                order
-            }
+            new_first(is_new[a], is_new[b], order, self.descending)
         });
         self.selected = usize::MAX;
         self.selected_rows.clear();
@@ -908,6 +917,16 @@ impl App {
     fn start(&mut self) {
         if demo_mode() {
             self.rows = demo_rows();
+            let baseline = self.rows.len().saturating_sub(2);
+            self.discovery
+                .refresh(self.rows.iter().take(baseline).map(|r| path_key(&r.path)));
+            let paths = self.rows.iter().map(|r| path_key(&r.path));
+            if self.clear_on_scan {
+                self.discovery.observe(paths);
+            } else {
+                self.discovery.refresh(paths);
+            }
+            self.clear_on_scan = false;
             self.filter();
             return;
         }
@@ -951,6 +970,18 @@ impl App {
             }
         });
         invalidate(self.hwnd);
+    }
+    fn refresh_if_stale(&mut self) {
+        if !demo_mode()
+            && !self.scanning
+            && self
+                .last_scan
+                .is_some_and(|t| t.elapsed() >= Duration::from_secs(30))
+        {
+            self.start();
+        } else {
+            self.refresh_favorites();
+        }
     }
     fn refresh_favorites(&mut self) {
         if demo_mode() || self.scanning || self.favorites_receiver.is_some() {
@@ -1225,17 +1256,23 @@ impl App {
         let page = l.page();
         for (line, &index) in self.visible.iter().skip(self.scroll).take(page).enumerate() {
             let row = &self.rows[index];
+            let is_new = self.discovery.is_new(&path_key(&row.path));
             let y = 54 + line as i32 * 19;
             c.fill(
                 rect(320, y, w - 23, y + 19),
                 if self.selected_rows.contains(&index) {
                     0x00534432
+                } else if is_new {
+                    NEW_ROW
                 } else if line % 2 == 0 {
                     ROW
                 } else {
                     ROW2
                 },
             );
+            if is_new {
+                c.fill(rect(320, y, 323, y + 19), NEW_ACCENT);
+            }
             let fav = self.favorites.contains(&path_key(&row.path));
             let filename = row.path.file_name().unwrap_or_default().to_string_lossy();
             let values = [
@@ -1252,7 +1289,13 @@ impl App {
                 c.text(
                     rect(cols[i] + 4, y, cols[i + 1] - 2, y + 19),
                     value,
-                    if i == 0 && !fav { 0x00616b6f } else { LIGHT },
+                    if i == 0 && !fav {
+                        0x00616b6f
+                    } else if is_new {
+                        NEW_TEXT
+                    } else {
+                        LIGHT
+                    },
                     0,
                 );
             }
@@ -1275,6 +1318,11 @@ impl App {
         } else {
             format!("{} of {} plugins", self.visible.len(), self.rows.len())
         };
+        let new_visible = self
+            .visible
+            .iter()
+            .take_while(|&&i| self.discovery.is_new(&path_key(&self.rows[i].path)))
+            .count();
         for (x, right, label) in [
             (320, 410, "Select all"),
             (414, 480, "Clear"),
@@ -1285,9 +1333,17 @@ impl App {
             c.frame(rect(x, h - 68, right, h - 43), PANEL, EDGE);
             c.text(rect(x, h - 68, right, h - 43), label, LIGHT, 1);
         }
+        let new_label = if new_visible > 0 {
+            format!(" · {new_visible} new")
+        } else {
+            String::new()
+        };
         c.fit(
             rect(320, h - 39, w - 252, h - 12),
-            &format!("{status} · {} selected", self.selected_rows.len()),
+            &format!(
+                "{status}{new_label} · {} selected",
+                self.selected_rows.len()
+            ),
             LIGHT,
             0,
         );
@@ -2064,7 +2120,10 @@ impl App {
             };
         }
         if inside(rect(12, 35, 302, 64), x, y) {
-            self.start();
+            if !self.scanning {
+                self.clear_on_scan = true;
+                self.start();
+            }
             return Action::None;
         }
         if inside(rect(12, 80, 65, 109), x, y) {
@@ -2300,7 +2359,31 @@ impl App {
         }
     }
     fn finish(&mut self) {
+        let selected_paths: HashSet<_> = self
+            .selected_rows
+            .iter()
+            .filter_map(|&i| self.rows.get(i))
+            .map(|r| path_key(&r.path))
+            .collect();
+        let focused_path = self
+            .visible
+            .get(self.selected)
+            .and_then(|&i| self.rows.get(i))
+            .map(|r| path_key(&r.path));
+        let old_scroll = self.scroll;
         if let Some(data) = self.receiver.take().and_then(|r| r.try_recv().ok()) {
+            // A failed empty scan must not establish an empty baseline.
+            if !data.rows.is_empty() || data.errors.is_empty() {
+                let paths = data.rows.iter().map(|r| path_key(&r.path));
+                let changed = if self.clear_on_scan {
+                    self.discovery.observe(paths)
+                } else {
+                    self.discovery.refresh(paths)
+                };
+                if changed {
+                    save("skin-discovery-v1.txt", &self.discovery.encode());
+                }
+            }
             self.rows = data.rows;
             self.errors = data.errors;
             self.cache = data.cache;
@@ -2310,7 +2393,21 @@ impl App {
             save_cache(&self.cache);
         }
         self.scanning = false;
+        self.clear_on_scan = false;
+        self.last_scan = Some(Instant::now());
         self.filter();
+        for (position, &index) in self.visible.iter().enumerate() {
+            let key = path_key(&self.rows[index].path);
+            if selected_paths.contains(&key) {
+                self.selected_rows.insert(index);
+            }
+            if focused_path.as_ref() == Some(&key) {
+                self.selected = position;
+                self.anchor = Some(position);
+            }
+        }
+        self.scroll = old_scroll;
+        self.clamp_scroll();
         crate::bridge::set_ready(true);
     }
 }
@@ -2349,7 +2446,7 @@ unsafe extern "system" fn wnd(h: H, msg: u32, wp: usize, lp: isize) -> isize {
             APP.with(|c| {
                 if let Ok(mut state) = c.try_borrow_mut() {
                     if let Some(a) = state.as_mut() {
-                        a.refresh_favorites();
+                        a.refresh_if_stale();
                     }
                 }
             });
@@ -2411,7 +2508,7 @@ unsafe extern "system" fn wnd(h: H, msg: u32, wp: usize, lp: isize) -> isize {
             APP.with(|c| {
                 if let Ok(mut state) = c.try_borrow_mut() {
                     if let Some(a) = state.as_mut() {
-                        a.refresh_favorites();
+                        a.refresh_if_stale();
                     }
                 }
             });
@@ -2523,6 +2620,7 @@ unsafe extern "system" fn wnd(h: H, msg: u32, wp: usize, lp: isize) -> isize {
                 anchor: None,
                 scroll: 0,
                 favorites,
+                discovery: Discovery::decode(&load("skin-discovery-v1.txt")).unwrap_or_default(),
                 db_root: if demo_mode() {
                     PathBuf::new()
                 } else {
@@ -2534,6 +2632,8 @@ unsafe extern "system" fn wnd(h: H, msg: u32, wp: usize, lp: isize) -> isize {
                 plugin_tab: false,
                 query: String::new(),
                 scanning: false,
+                clear_on_scan: false,
+                last_scan: None,
                 errors: Vec::new(),
                 cache: load_cache(),
                 sort: 1,

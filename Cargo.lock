@@ -4,4 +4,4 @@ version = 4
 
 [[package]]
 name = "fl-plugin-manager-rust"
-version = "0.4.0"
+version = "0.4.1"

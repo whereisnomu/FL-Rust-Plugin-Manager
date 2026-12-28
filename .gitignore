@@ -2,5 +2,5 @@
 /dist/
 /.tools/
 /.scratch/
-/research/
+/research/fl-studio-rust-plugin-manager/
 *.pdb

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1
+
+- Highlight newly discovered plugins at the top until the next manual scan.
+- Refresh the catalog on window activation after 30 seconds, preserving selection.
+- Fixed ambiguous shared-preset favorites and case-insensitive paired preset paths.
+- Added optional Authenticode signing and verification for the catalog, scanner and installer.
+- Documented public FL Studio Plugin Manager reports and verification limits.
+
 ## 0.4.0
 
 - Added multi-selection with Ctrl, Shift, Select all and Clear.

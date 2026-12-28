@@ -1,4 +1,4 @@
-use fl_plugin_manager_rust::favorites::{digest, plan, restore, star, unstar};
+use fl_plugin_manager_rust::favorites::{digest, plan, restore, star, starred_paths, unstar};
 use fl_plugin_manager_rust::plugin_database::{read_preset, Database};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -167,6 +167,30 @@ fn same_name_or_shared_preset_does_not_authorize_changes() {
 }
 
 #[test]
+fn shared_preset_does_not_mark_multiple_binaries_as_favorites() {
+    let f = Fixture::new();
+    f.record("A", "Effects", b"shared");
+    f.record("B", "Effects", b"shared");
+    fs::write(f.root.join("Effects/A.fst"), preset(b"shared")).unwrap();
+    let db = Database::read(&f.root, &f.fl).unwrap();
+    assert!(starred_paths(&f.root, &db).is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn paired_preset_accepts_different_windows_path_casing() {
+    let f = Fixture::new();
+    f.record("Echo", "Effects", b"echo");
+    let nfo = f.root.join("Installed/Effects/VST3/Echo.nfo");
+    let original = fs::read_to_string(&nfo).unwrap();
+    let modified = original
+        .replace("Installed", "iNSTALLED")
+        .replace("Effects", "eFFECTS");
+    fs::write(nfo, modified).unwrap();
+    assert_eq!(Database::read(&f.root, &f.fl).unwrap().records.len(), 1);
+}
+
+#[test]
 fn rejects_truncated_presets_and_manifest_traversal() {
     let f = Fixture::new();
     let broken = f.root.join("Effects/broken.fst");
@@ -195,6 +219,61 @@ fn existing_different_favorite_is_never_replaced() {
         fs::read(f.root.join("Effects/A.fst")).unwrap(),
         preset(b"other")
     );
+}
+
+#[test]
+fn rescan_with_changed_installed_preset_preserves_old_favorite() {
+    let f = Fixture::new();
+    let binary = f.record("Echo", "Effects", b"old");
+    let db = Database::read(&f.root, &f.fl).unwrap();
+    let bins = vec![binary];
+    let add = plan(&f.root, &db, &bins, true).unwrap();
+    star(&f.root, &db, &bins, &add.items, &f.base.join("backups")).unwrap();
+    fs::write(&db.records[0].preset, preset(b"updated")).unwrap();
+    let refreshed = Database::read(&f.root, &f.fl).unwrap();
+    assert!(starred_paths(&f.root, &refreshed).is_empty());
+    let add_again = plan(&f.root, &refreshed, &bins, true).unwrap();
+    assert!(add_again.items.is_empty());
+    assert_eq!(add_again.skipped.len(), 1);
+    assert_eq!(
+        fs::read(f.root.join("Effects/Echo.fst")).unwrap(),
+        preset(b"old")
+    );
+    let remove = plan(&f.root, &refreshed, &bins, false).unwrap();
+    assert!(remove.items.is_empty());
+    assert!(f.root.join("Effects/Echo.fst").exists());
+}
+
+#[test]
+fn unrelated_favorite_survives_bulk_changes() {
+    let f = Fixture::new();
+    let binary = f.record("Echo", "Effects", b"echo");
+    let orphan = f.root.join("Effects/Orphan.fst");
+    fs::write(&orphan, preset(b"unrelated")).unwrap();
+    let db = Database::read(&f.root, &f.fl).unwrap();
+    let bins = vec![binary];
+    let add = plan(&f.root, &db, &bins, true).unwrap();
+    star(&f.root, &db, &bins, &add.items, &f.base.join("backups")).unwrap();
+    assert!(plan(&f.root, &db, &bins, true).unwrap().items.is_empty());
+    let remove = plan(&f.root, &db, &bins, false).unwrap();
+    unstar(&f.root, &f.base.join("backups"), &remove.items).unwrap();
+    assert_eq!(fs::read(orphan).unwrap(), preset(b"unrelated"));
+    assert!(plan(&f.root, &db, &bins, false).unwrap().items.is_empty());
+}
+
+#[test]
+fn metadata_cannot_point_to_an_unpaired_preset() {
+    let f = Fixture::new();
+    f.record("Echo", "Effects", b"echo");
+    let nfo = f.root.join("Installed/Effects/VST3/Echo.nfo");
+    let original = fs::read_to_string(&nfo).unwrap();
+    fs::write(nfo, original.replace("Echo.fst", "Other.fst")).unwrap();
+    fs::write(
+        f.root.join("Installed/Effects/VST3/Other.fst"),
+        preset(b"other"),
+    )
+    .unwrap();
+    assert!(Database::read(&f.root, &f.fl).unwrap().records.is_empty());
 }
 
 #[test]

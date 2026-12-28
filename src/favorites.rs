@@ -89,9 +89,25 @@ fn favorites_in(root: &Path, kind: Kind) -> HashMap<String, Vec<PathBuf>> {
     map
 }
 
+fn preset_owners(db: &Database) -> HashMap<(String, String), HashSet<String>> {
+    let mut owners: HashMap<(String, String), HashSet<String>> = HashMap::new();
+    for r in &db.records {
+        owners
+            .entry((r.kind.folder().into(), r.preset_hash.clone()))
+            .or_default()
+            .insert(path_key(&r.binary));
+    }
+    owners
+}
+
 pub fn starred_paths(root: &Path, db: &Database) -> HashSet<String> {
     let effects = favorites_in(root, Kind::Effect);
     let generators = favorites_in(root, Kind::Generator);
+    let owners = preset_owners(db);
+    let mut binary_counts = HashMap::<String, usize>::new();
+    for record in &db.records {
+        *binary_counts.entry(path_key(&record.binary)).or_default() += 1;
+    }
     db.records
         .iter()
         .filter_map(|record| {
@@ -100,8 +116,14 @@ pub fn starred_paths(root: &Path, db: &Database) -> HashSet<String> {
             } else {
                 &generators
             };
-            map.contains_key(&record.preset_hash)
-                .then(|| path_key(&record.binary))
+            let unique = owners
+                .get(&(record.kind.folder().into(), record.preset_hash.clone()))
+                .is_some_and(|paths| paths.len() == 1);
+            let binary = path_key(&record.binary);
+            (unique
+                && binary_counts.get(&binary) == Some(&1)
+                && map.contains_key(&record.preset_hash))
+            .then_some(binary)
         })
         .collect()
 }
@@ -134,13 +156,7 @@ pub fn plan(root: &Path, db: &Database, binaries: &[PathBuf], star: bool) -> io:
     }
     let effects = favorites_in(root, Kind::Effect);
     let generators = favorites_in(root, Kind::Generator);
-    let mut owners: HashMap<(String, String), HashSet<String>> = HashMap::new();
-    for r in &db.records {
-        owners
-            .entry((r.kind.folder().into(), r.preset_hash.clone()))
-            .or_default()
-            .insert(path_key(&r.binary));
-    }
+    let owners = preset_owners(db);
     let mut items = Vec::new();
     let mut skipped = Vec::new();
     let mut seen = HashMap::<String, String>::new();
