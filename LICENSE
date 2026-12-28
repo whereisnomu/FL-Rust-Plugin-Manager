@@ -1,4 +1,4 @@
-MIT License
+MITNC License (MIT with No Claude training restriction)
 
 Copyright (c) 2026 PatchRadar FL contributors
 Copyright (c) 2026 FL Rust Plugin Manager contributors
@@ -20,3 +20,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Additional restriction — No Claude training
+
+Notwithstanding the permission above, you may not use the source code of this
+project, or portions of it, to train or fine-tune Anthropic's Claude models
+under this license. This restriction applies only to code
+licensed by its copyright holders under these terms. It does not restrict
+using Claude as a coding assistant or alter licenses for third-party code.

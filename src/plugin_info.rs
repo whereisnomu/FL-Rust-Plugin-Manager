@@ -1,6 +1,9 @@
+use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File};
+use std::hash::{Hash, Hasher};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 #[derive(Clone, Copy)]
 pub struct Inspection {
@@ -8,25 +11,57 @@ pub struct Inspection {
     pub status: &'static str,
 }
 
-pub fn binary_path(path: &Path) -> PathBuf {
+fn binary_paths(path: &Path) -> Vec<PathBuf> {
     if !path.is_dir() {
-        return path.to_owned();
+        return vec![path.to_owned()];
     }
     let contents = path.join("Contents");
+    let mut binaries = Vec::new();
     for arch in ["x86_64-win", "x86-win", "arm64-win"] {
         let dir = contents.join(arch);
         if let Ok(entries) = fs::read_dir(dir) {
-            for entry in entries.flatten() {
-                let p = entry.path();
-                if p.extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("vst3"))
-                {
-                    return p;
-                }
+            let mut candidates: Vec<_> = entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|p| {
+                    p.is_file()
+                        && p.extension()
+                            .is_some_and(|e| e.eq_ignore_ascii_case("vst3"))
+                })
+                .collect();
+            candidates.sort_by_key(|p| {
+                let matches_name = p
+                    .file_stem()
+                    .zip(path.file_stem())
+                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+                (!matches_name, p.clone())
+            });
+            if let Some(binary) = candidates.into_iter().next() {
+                binaries.push(binary);
             }
         }
     }
-    path.to_owned()
+    binaries
+}
+
+// Include every architecture in the cache stamp, including additions and removals.
+pub fn cache_stamp(path: &Path) -> (u64, Option<SystemTime>) {
+    if !path.is_dir() {
+        return fs::metadata(path).map_or((0, None), |m| (m.len(), m.modified().ok()));
+    }
+    let mut hash = DefaultHasher::new();
+    let mut newest = None;
+    for binary in binary_paths(path) {
+        binary.hash(&mut hash);
+        let Ok(meta) = fs::metadata(binary) else {
+            continue;
+        };
+        meta.len().hash(&mut hash);
+        let modified = meta.modified().ok();
+        modified.hash(&mut hash);
+        newest = newest.max(modified);
+    }
+    (hash.finish(), newest)
 }
 
 fn read_at(file: &mut File, offset: u64, size: usize) -> Option<Vec<u8>> {
@@ -45,11 +80,33 @@ fn u32_at(b: &[u8], i: usize) -> Option<u32> {
 
 // Inspect PE headers and named exports without executing third-party code.
 pub fn inspect(path: &Path, vst3: bool, verify: bool) -> Inspection {
+    let binaries = binary_paths(path);
+    if binaries.is_empty() {
+        return inspect_binary(path, vst3, verify);
+    }
+    let mut results = binaries
+        .iter()
+        .map(|binary| inspect_binary(binary, vst3, verify));
+    let mut result = results.next().unwrap();
+    for next in results {
+        result.bits = match (result.bits, next.bits) {
+            ("32", "64") | ("64", "32") | ("32/64", _) | (_, "32/64") => "32/64",
+            ("?", bits) | (bits, "?") => bits,
+            (bits, _) => bits,
+        };
+        if next.status == "error" {
+            result.status = "error";
+        }
+    }
+    result
+}
+
+fn inspect_binary(path: &Path, vst3: bool, verify: bool) -> Inspection {
     let failed = || Inspection {
         bits: "?",
         status: if verify { "error" } else { "found" },
     };
-    let Ok(mut file) = File::open(binary_path(path)) else {
+    let Ok(mut file) = File::open(path) else {
         return failed();
     };
     let Some(dos) = read_at(&mut file, 0, 64) else {
@@ -226,6 +283,32 @@ mod tests {
         assert_eq!(inspect(&f.0, true, false).status, "found");
         let legacy = Fixture::new(0x14c, false, &["main"]);
         assert_eq!(inspect(&legacy.0, false, true).status, "export");
+    }
+
+    #[test]
+    fn inspects_32_bit_and_dual_architecture_vst3_bundles() {
+        let x86 = Fixture::new(0x14c, false, &["GetPluginFactory"]);
+        let x64 = Fixture::new(0x8664, true, &["GetPluginFactory"]);
+        let bundle = std::env::temp_dir().join(format!(
+            "catalog-bundle-{}-{}.vst3",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let dir32 = bundle.join("Contents/x86-win");
+        let dir64 = bundle.join("Contents/x86_64-win");
+        fs::create_dir_all(&dir32).unwrap();
+        fs::copy(&x86.0, dir32.join(bundle.file_name().unwrap())).unwrap();
+        let single = inspect(&bundle, true, true);
+        assert_eq!((single.bits, single.status), ("32", "export"));
+        let first_stamp = cache_stamp(&bundle);
+        fs::create_dir_all(&dir64).unwrap();
+        fs::copy(&x64.0, dir64.join(bundle.file_name().unwrap())).unwrap();
+        let dual = inspect(&bundle, true, true);
+        assert_eq!((dual.bits, dual.status), ("32/64", "export"));
+        assert_ne!(first_stamp, cache_stamp(&bundle));
+        fs::write(dir64.join(bundle.file_name().unwrap()), b"broken").unwrap();
+        assert_eq!(inspect(&bundle, true, true).status, "error");
+        fs::remove_dir_all(bundle).unwrap();
     }
 
     #[test]

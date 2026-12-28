@@ -1,4 +1,4 @@
-use crate::plugin_info::{binary_path, inspect, Inspection};
+use crate::plugin_info::{cache_stamp, inspect, Inspection};
 use fl_plugin_manager_rust::{
     canonical_root, default_roots, discover_fl_installations,
     discovery::{new_first, Discovery},
@@ -560,7 +560,7 @@ fn save(name: &str, data: &str) {
     }
 }
 fn load_cache() -> Cache {
-    decode_cache(&load("skin-cache-v1.tsv"))
+    decode_cache(&load("skin-cache-v2.tsv"))
 }
 fn decode_cache(data: &str) -> Cache {
     data.lines()
@@ -575,6 +575,7 @@ fn decode_cache(data: &str) -> Cache {
             let bits = match fields.next()? {
                 "32" => "32",
                 "64" => "64",
+                "32/64" => "32/64",
                 "?" => "?",
                 _ => return None,
             };
@@ -610,9 +611,9 @@ fn save_cache(cache: &Cache) {
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let temp = dir.join(format!("skin-cache-v1-{}.tmp", std::process::id()));
+    let temp = dir.join(format!("skin-cache-v2-{}.tmp", std::process::id()));
     if std::fs::write(&temp, encode_cache(cache)).is_ok()
-        && std::fs::rename(&temp, dir.join("skin-cache-v1.tsv")).is_err()
+        && std::fs::rename(&temp, dir.join("skin-cache-v2.tsv")).is_err()
     {
         let _ = std::fs::remove_file(temp);
     }
@@ -720,11 +721,7 @@ fn scan_rows(roots: Vec<Root>, options: [bool; 8], mut cache: Cache) -> ScanData
         }
         let key = format!("{}|{}|{}", path_key(&c.path), options[0], native.is_some());
         used_keys.insert(key.clone());
-        let meta = std::fs::metadata(binary_path(&c.path)).ok();
-        let stamp = (
-            meta.as_ref().map_or(0, |m| m.len()),
-            meta.and_then(|m| m.modified().ok()),
-        );
+        let stamp = cache_stamp(&c.path);
         let force = options[1]
             || (options[2] && cache.get(&key).is_some_and(|v| v.2.status == "error"))
             || (options[6] && path_key(&c.path).contains("waves"));
@@ -3090,7 +3087,7 @@ mod tests {
                 42,
                 Some(stamp),
                 Inspection {
-                    bits: "64",
+                    bits: "32/64",
                     status: "export",
                 },
             ),
@@ -3100,9 +3097,45 @@ mod tests {
         let (size, modified, info) = decoded["c:/plugin.vst3|true|false"];
         assert_eq!(
             (size, modified, info.bits, info.status),
-            (42, Some(stamp), "64", "export")
+            (42, Some(stamp), "32/64", "export")
         );
         assert_eq!(decoded.len(), 1);
+    }
+
+    #[test]
+    fn filters_32_bit_plugins_without_hiding_64_bit_bundles() {
+        let dir = std::env::temp_dir().join(format!("catalog-bits-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let pe = |machine: u16| {
+            let mut bytes = vec![0u8; 256];
+            bytes[..2].copy_from_slice(b"MZ");
+            bytes[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+            bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+            bytes[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
+            bytes
+        };
+        std::fs::write(dir.join("Legacy.dll"), pe(0x14c)).unwrap();
+        let bundle = dir.join("Dual.vst3");
+        for (arch, machine) in [("x86-win", 0x14c), ("x86_64-win", 0x8664)] {
+            let bin_dir = bundle.join("Contents").join(arch);
+            std::fs::create_dir_all(&bin_dir).unwrap();
+            std::fs::write(bin_dir.join("Dual.vst3"), pe(machine)).unwrap();
+        }
+        let roots = vec![Root {
+            path: dir.clone(),
+            kind: "VST",
+            enabled: true,
+        }];
+        let mut options = [false; 8];
+        options[4] = true;
+        let hidden = scan_rows(roots.clone(), options, HashMap::new());
+        assert_eq!(hidden.rows.len(), 1);
+        assert_eq!(hidden.rows[0].bits, "32/64");
+        options[5] = true;
+        let visible = scan_rows(roots, options, hidden.cache);
+        assert_eq!(visible.rows.len(), 2);
+        assert!(visible.rows.iter().any(|row| row.bits == "32"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

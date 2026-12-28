@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.2
+
+- Inspect both 32-bit and 64-bit binaries in Windows VST3 bundles and display `32/64` when both are present.
+- Add the MITNC terms for project code, including the No Claude training restriction.
+
 ## 0.4.1
 
 - Highlight newly discovered plugins at the top until the next manual scan.

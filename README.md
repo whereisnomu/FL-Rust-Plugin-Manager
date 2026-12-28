@@ -4,7 +4,7 @@
 
 A Windows audio plugin catalog written in Rust. Discover VST2/VST3 plugins, sync favorites with FL Studio, and select or uninstall multiple plugins.
 
-[Download the Windows installer](https://github.com/whereisnomu/FL-Rust-Plugin-Manager/releases/latest/download/FL-Rust-Plugin-Manager-Setup.exe) · [All releases](https://github.com/whereisnomu/FL-Rust-Plugin-Manager/releases/latest) · [MIT](LICENSE)
+[Download the Windows installer](https://github.com/whereisnomu/FL-Rust-Plugin-Manager/releases/latest/download/FL-Rust-Plugin-Manager-Setup.exe) · [All releases](https://github.com/whereisnomu/FL-Rust-Plugin-Manager/releases/latest) · [MITNC](LICENSE)
 
 ![FL Rust Plugin Manager promo](docs/brand/preview.png)
 
@@ -18,7 +18,7 @@ Only the setup EXE is needed for installation. `SHA256SUMS.txt` is optional and 
 
 The installer enables the bridge at user login. No hotkey or PowerShell is needed for normal use. If you have version 0.3.0 or older, uninstall it first through Windows Installed apps. Settings and backups are preserved.
 
-Version 0.4.1 uses a self-signed certificate. Windows may show a trust or SmartScreen warning on another computer. Check the release source and checksum before running it. To remove the manager, use Windows Installed apps.
+Version 0.4.2 uses a self-signed certificate. Windows may show a trust or SmartScreen warning on another computer. Check the release source and checksum before running it. To remove the manager, use Windows Installed apps.
 
 ## Usage
 
@@ -49,6 +49,7 @@ The first screenshot uses demo data. The other screenshots show an earlier versi
 - Windows x64. Standard FL Studio 12 and newer installation paths are detected. Menu launch was verified with English FL Studio 2026. Other versions and locales need verification.
 - The bridge watches the native window and opens the catalog. The FL window may briefly appear. Unknown states are left open. FL files are unchanged.
 - Discovery checks file headers and exports without running plugin code. It does not guarantee that a plugin will load in FL.
+- The catalog detects 32-bit and 64-bit Windows VST plugins. A VST3 bundle containing both is shown as `32/64`. The application itself remains Windows x64; plugin loading and bridging are handled by FL Studio.
 - Signing trust depends on the publisher and certificate chain. See [signing](docs/SIGNING.md).
 
 ## Build from source
@@ -65,3 +66,5 @@ For a signed build, use `scripts/package-release.ps1` with the parameters in the
 See [integration checks](tests/INTEGRATION.md), [local verification](docs/LOCAL-VERIFICATION.md), [research on reported issues](research/fl-plugin-manager/findings.md) and [portable builds](docs/PORTABLE.md).
 
 This project is independent of Image-Line. FL Studio and VST belong to their respective owners.
+
+The [MITNC license](LICENSE) adds a restriction on using project source code to train or fine-tune Claude. Using Claude as a coding assistant is permitted. This custom license is not an OSI-approved open-source license. Earlier MIT releases retain their original terms.
