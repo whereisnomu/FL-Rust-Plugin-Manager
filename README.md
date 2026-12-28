@@ -1,68 +1,67 @@
 # FL Rust Plugin Manager
 
-Каталог аудиоплагинов для Windows на Rust. Ищет VST2/VST3, показывает избранное FL Studio и позволяет выбирать и удалять несколько плагинов.
+**English** · [Русский](README.ru.md)
 
-[Скачать FL-Rust-Plugin-Manager-Setup.exe](https://github.com/whereisnomu/FL-Rust-Plugin-Manager/releases/latest/download/FL-Rust-Plugin-Manager-Setup.exe) · [Все релизы](https://github.com/whereisnomu/FL-Rust-Plugin-Manager/releases/latest) · [MIT](LICENSE)
+A Windows audio plugin catalog written in Rust. Discover VST2/VST3 plugins, sync favorites with FL Studio, and select or uninstall multiple plugins.
 
-![Промо FL Rust Plugin Manager](docs/brand/preview.png)
+[Download the Windows installer](https://github.com/whereisnomu/FL-Rust-Plugin-Manager/releases/latest/download/FL-Rust-Plugin-Manager-Setup.exe) · [All releases](https://github.com/whereisnomu/FL-Rust-Plugin-Manager/releases/latest) · [MIT](LICENSE)
 
-## Установка
+![FL Rust Plugin Manager promo](docs/brand/preview.png)
 
-1. На странице Releases скачайте **FL-Rust-Plugin-Manager-Setup.exe** из раздела Assets.
-2. Запустите установщик и подтвердите установку для текущего пользователя.
-3. Откройте FL Studio → **Add → Manage plugins**. Мост запустит каталог автоматически.
+## Installation
 
-Для установки нужен только **FL-Rust-Plugin-Manager-Setup.exe**. Файл
-`SHA256SUMS.txt` нужен для необязательной проверки контрольной суммы.
+1. Download **FL-Rust-Plugin-Manager-Setup.exe** from the release Assets.
+2. Run the installer and confirm the per-user installation.
+3. In FL Studio, open **Add → Manage plugins**. The bridge opens the catalog automatically.
 
-Горячие клавиши и PowerShell для обычной установки не нужны. Установщик включает мост в автозагрузке текущего пользователя. Если установлена версия 0.3.0 или старше, сначала удалите её через «Установленные приложения». Настройки и копии сохранятся.
+Only the setup EXE is needed for installation. `SHA256SUMS.txt` is optional and lets you verify the download.
 
-Выпуск 0.4.1 подписан самоподписанным сертификатом. На другом компьютере Windows может не доверять подписи и показать предупреждение. Проверьте источник и контрольную сумму из релиза перед запуском. Для удаления самого менеджера используйте «Установленные приложения» Windows.
+The installer enables the bridge at user login. No hotkey or PowerShell is needed for normal use. If you have version 0.3.0 or older, uninstall it first through Windows Installed apps. Settings and backups are preserved.
 
-## Использование
+Version 0.4.1 uses a self-signed certificate. Windows may show a trust or SmartScreen warning on another computer. Check the release source and checksum before running it. To remove the manager, use Windows Installed apps.
 
-- **Find** ищет по имени и пути. Щелчок по заголовку сортирует таблицу.
-- Плагины, впервые найденные после первого сканирования, показаны сверху с тёплой подсветкой. При следующем нажатии **Find installed plugins** прежняя подсветка снимается автоматически. Фоновое обновление сохраняет подсветку. Новые строки остаются сверху при сортировке.
-- Каталог проверяет папки при запуске и при возвращении в окно, если с последнего поиска прошло не менее 30 секунд. Для немедленной проверки нажмите **Find installed plugins**. Первый поиск создаёт исходный список. Переустановка по тому же пути не считается новым плагином.
-- **Ctrl + щелчок** меняет выбор строки, **Shift + щелчок** выбирает диапазон. **Select all** выбирает видимые строки, **Clear** снимает выбор.
-- **Star / Unstar** меняют избранное в пользовательской базе FL Studio. Звезда в строке действует на один плагин. При возврате в каталог звёзды обновляются из базы FL.
-- **Uninstall** показывает список перед удалением. Для найденного продукта запускается зарегистрированный деинсталлятор Windows. Он может удалить весь продукт или пакет. Для отдельного проверенного файла без деинсталлятора создаётся копия, затем файл удаляется из исходной папки. Прочие данные такого продукта могут остаться.
-- **Plugin → Restore backup** восстанавливает копии звёзд и отдельных файлов. Существующие файлы не перезаписываются. Копии лежат в `%LOCALAPPDATA%\RustPluginCatalog`.
+## Usage
 
-Закройте FL Studio и другие аудиохосты перед удалением. Встроенные плагины FL, системные и связанные пути пропускаются. Если соответствие деинсталлятору неоднозначно или плагин представляет собой пакет без деинсталлятора, используйте «Установленные приложения» Windows.
+- **Find** searches names and paths. Click a column header to sort.
+- Newly discovered plugins appear at the top with a warm highlight. The next manual **Find installed plugins** scan clears the previous highlights. Background refreshes preserve them, and sorting keeps new rows first.
+- The catalog checks folders on startup and when you return to the window after at least 30 seconds. Use **Find installed plugins** to scan immediately. The first scan establishes the baseline. Reinstalling at the same path does not count as new.
+- **Ctrl + click** toggles a row and **Shift + click** selects a range. **Select all** selects visible rows and **Clear** clears the selection.
+- **Star / Unstar** updates the FL Studio user database. A row's star affects one plugin. Favorites refresh from FL when you return to the catalog.
+- **Uninstall** previews the selected items. A registered Windows uninstaller may remove an entire product or bundle. A verified standalone file without an uninstaller is backed up before removal. Other product data may remain.
+- **Plugin → Restore backup** restores backups of favorites and standalone files without overwriting existing files. Backups are stored in `%LOCALAPPDATA%\RustPluginCatalog`.
 
-Если база FL не найдена, откройте **Plugin → Choose folder** и выберите папку с `Installed`, `Effects` и `Generators`. Для звезды нужна однозначная запись плагина в базе FL. При необходимости один раз найдите плагин штатным менеджером FL.
+Close FL Studio and other audio hosts before uninstalling. Built-in FL plugins, system paths and linked paths are skipped. For ambiguous products or bundles without a known uninstaller, use Windows Installed apps.
 
-## Интерфейс
+If the FL database is missing, use **Plugin → Choose folder** and select the folder containing `Installed`, `Effects` and `Generators`. Favorites require an unambiguous FL database entry. If needed, find the plugin once using FL's built-in manager.
 
-![Новые плагины вверху таблицы с подсветкой](docs/screenshots/new-plugins.jpg)
+## Interface
 
-![Окно каталога, вкладка Options](docs/screenshots/options.jpg)
+![New plugins highlighted at the top](docs/screenshots/new-plugins.jpg)
 
-![Окно каталога, вкладка Plugin](docs/screenshots/plugin-details.jpg)
+![Catalog window, Options tab](docs/screenshots/options.jpg)
 
-Первый снимок сделан в демонстрационном режиме. Остальные показывают предыдущую версию окна. В версии 0.4 добавлены массовые действия и удаление.
+![Catalog window, Plugin tab](docs/screenshots/plugin-details.jpg)
 
-## Совместимость и ограничения
+The first screenshot uses demo data. The other screenshots show an earlier version of the window.
 
-- Windows x64. Стандартные папки FL Studio 12 и новее распознаются автоматически. Запуск из меню проверен на английской FL Studio 2026; остальные версии и локализации требуют проверки.
-- Мост наблюдает за штатным окном и открывает каталог. Окно FL может кратко появиться. При неопределённом состоянии мост оставляет его открытым. Файлы FL не изменяются.
-- Поиск проверяет заголовки и экспорты файлов без запуска кода плагина. Такая проверка не гарантирует, что плагин загрузится в FL.
-- Локальную сборку можно подписать сертификатом Windows. Доверие на других компьютерах зависит от издателя и цепочки сертификатов. См. [подписание](docs/SIGNING.md).
+## Compatibility and limits
 
-## Сборка из исходников
+- Windows x64. Standard FL Studio 12 and newer installation paths are detected. Menu launch was verified with English FL Studio 2026. Other versions and locales need verification.
+- The bridge watches the native window and opens the catalog. The FL window may briefly appear. Unknown states are left open. FL files are unchanged.
+- Discovery checks file headers and exports without running plugin code. It does not guarantee that a plugin will load in FL.
+- Signing trust depends on the publisher and certificate chain. See [signing](docs/SIGNING.md).
 
-Нужны Rust 1.85+, MSVC Build Tools и Windows SDK.
+## Build from source
+
+Requires Rust 1.85+, MSVC Build Tools and the Windows SDK.
 
 ~~~powershell
 .\scripts\build.ps1
 .\scripts\build-installer.ps1 -SkipBuild
 ~~~
 
-Для подписанной сборки используйте `scripts/package-release.ps1` с параметрами из [инструкции по подписанию](docs/SIGNING.md).
-По умолчанию в `dist/release-assets.txt` перечислены установщик и файл
-контрольной суммы. Для переносимого ZIP добавьте `-IncludePortable`.
+For a signed build, use `scripts/package-release.ps1` with the parameters in the [signing guide](docs/SIGNING.md). By default, `dist/release-assets.txt` lists the installer and checksum. Add `-IncludePortable` for a portable ZIP.
 
-Подробности находятся в [проверках интеграции](tests/INTEGRATION.md), [проверке локальной сборки](docs/LOCAL-VERIFICATION.md), [исследовании жалоб](research/fl-plugin-manager/findings.md) и [описании переносимой сборки](docs/PORTABLE.md).
+See [integration checks](tests/INTEGRATION.md), [local verification](docs/LOCAL-VERIFICATION.md), [research on reported issues](research/fl-plugin-manager/findings.md) and [portable builds](docs/PORTABLE.md).
 
-Проект независим от Image-Line. FL Studio и VST принадлежат их правообладателям.
+This project is independent of Image-Line. FL Studio and VST belong to their respective owners.
