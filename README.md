@@ -16,9 +16,9 @@ A Windows audio plugin catalog written in Rust. Discover VST2/VST3 plugins, sync
 
 Only the setup EXE is needed for installation. `SHA256SUMS.txt` is optional and lets you verify the download.
 
-The installer enables the bridge at user login. No hotkey or PowerShell is needed for normal use. If you have version 0.3.0 or older, uninstall it first through Windows Installed apps. Settings and backups are preserved.
+The installer enables the bridge at user login. No hotkey or PowerShell is needed for normal use. If an earlier version is installed, uninstall it first through Windows Installed apps. Settings and backups are preserved.
 
-Version 0.4.2 uses a self-signed certificate. Windows may show a trust or SmartScreen warning on another computer. Check the release source and checksum before running it. To remove the manager, use Windows Installed apps.
+Version 0.4.3 uses a self-signed certificate. Windows may show a trust or SmartScreen warning on another computer. Check the release source and checksum before running it. To remove the manager, use Windows Installed apps.
 
 ## Usage
 
@@ -27,6 +27,9 @@ Version 0.4.2 uses a self-signed certificate. Windows may show a trust or SmartS
 - The catalog checks folders on startup and when you return to the window after at least 30 seconds. Use **Find installed plugins** to scan immediately. The first scan establishes the baseline. Reinstalling at the same path does not count as new.
 - **Ctrl + click** toggles a row and **Shift + click** selects a range. **Select all** selects visible rows and **Clear** clears the selection.
 - **Star / Unstar** updates the FL Studio user database. A row's star affects one plugin. Favorites refresh from FL when you return to the catalog.
+- **Unstar** removes selected favorites immediately. Removed files are backed up. A message appears if an operation fails or skips a plugin.
+- **Remove from DB** removes selected FL user database entries and matching favorites after confirmation. Plugin binaries remain installed. Use **Plugin → Restore backup** to restore the records. FL may recreate them on its next scan.
+- **Settings** controls metadata probing and its cache. The catalog reads VST3 module information and file version resources first, then uses a separate process for missing details. Some plugins do not provide this information and remain marked `?`.
 - **Uninstall** previews the selected items. A registered Windows uninstaller may remove an entire product or bundle. A verified standalone file without an uninstaller is backed up before removal. Other product data may remain.
 - **Plugin → Restore backup** restores backups of favorites and standalone files without overwriting existing files. Backups are stored in `%LOCALAPPDATA%\RustPluginCatalog`.
 
@@ -48,7 +51,7 @@ The first screenshot uses demo data. The other screenshots show an earlier versi
 
 - Windows x64. Standard FL Studio 12 and newer installation paths are detected. Menu launch was verified with English FL Studio 2026. Other versions and locales need verification.
 - The bridge watches the native window and opens the catalog. The FL window may briefly appear. Unknown states are left open. FL files are unchanged.
-- Discovery checks file headers and exports without running plugin code. It does not guarantee that a plugin will load in FL.
+- Discovery checks file headers and exports without running plugin code. Optional metadata probing loads verified plugins in a separate process with a four-second timeout. A plugin may show its own licensing window. For 32-bit plugins, the x64 application uses static metadata and FL database information only.
 - The catalog detects 32-bit and 64-bit Windows VST plugins. A VST3 bundle containing both is shown as `32/64`. The application itself remains Windows x64; plugin loading and bridging are handled by FL Studio.
 - Signing trust depends on the publisher and certificate chain. See [signing](docs/SIGNING.md).
 

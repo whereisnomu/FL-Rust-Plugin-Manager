@@ -548,6 +548,9 @@ fn install(dir: &Path, setup: &[u8]) -> Result<()> {
         Command::new(dir.join("fl-rust-plugin-manager.exe"))
             .arg("--bridge")
             .creation_flags(NO_WINDOW)
+            .stdin(process::Stdio::null())
+            .stdout(process::Stdio::null())
+            .stderr(process::Stdio::null())
             .spawn()
             .map_err(|e| format!("Installed, but bridge could not start: {e}"))?;
     }
@@ -628,6 +631,11 @@ fn run() -> Result<()> {
     let setup = fs::read(&exe).map_err(ioerr)?;
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
+        [arg] if arg == "--install" => {
+            // Explicit unattended installation uses the same validation and
+            // rollback as the interactive installer.
+            install(&dir, &setup)?;
+        }
         [] => {
             if message(
                 &format!(
@@ -730,6 +738,10 @@ fn main() {
         process::exit(if valid { 0 } else { 1 });
     }
     if let Err(error) = run() {
+        if args.first().is_some_and(|s| s == "--install") {
+            eprintln!("Installation failed: {error}");
+            process::exit(1);
+        }
         message(
             &format!("The operation could not be completed.\n\n{error}"),
             0x10,

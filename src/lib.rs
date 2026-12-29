@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 pub mod discovery;
 pub mod favorites;
+pub mod metadata;
 pub mod plugin_database;
 pub mod quarantine;
 pub mod uninstall;

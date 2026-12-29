@@ -1,11 +1,12 @@
 use fl_plugin_manager_rust::{default_roots, scan};
 use std::path::PathBuf;
+mod probe;
 
 fn usage() {
     println!("FL Rust Plugin Manager");
-    println!("plugin-scan [--bench [--runs N]] [ROOT ...]");
+    println!("plugin-scan [--bench [--runs N] | --metadata] [ROOT ...]");
     println!("Without roots, scans existing standard Windows VST folders.");
-    println!("DLL files are unverified VST2 candidates. No plugin code is loaded.");
+    println!("--metadata reads static metadata only. DLL files are unverified VST2 candidates.");
 }
 
 fn clean(value: &str) -> String {
@@ -13,8 +14,25 @@ fn clean(value: &str) -> String {
 }
 
 fn main() {
-    let mut args = std::env::args_os().skip(1);
+    let mut args = std::env::args_os().skip(1).peekable();
+    if args.peek().is_some_and(|a| a == "--probe-metadata") {
+        args.next();
+        let format = args.next();
+        let path = args.next().map(PathBuf::from);
+        let result = match (format.as_deref().and_then(|s| s.to_str()), path) {
+            (Some("vst3"), Some(path)) => probe::probe(&path, true),
+            (Some("vst2"), Some(path)) => probe::probe(&path, false),
+            _ => None,
+        };
+        if let Some((kind, vendor)) = result {
+            println!("{}", serde_json::json!({"kind": kind, "vendor": vendor}));
+        } else {
+            std::process::exit(1);
+        }
+        return;
+    }
     let mut bench = false;
+    let mut metadata = false;
     let mut runs = 5usize;
     let mut roots = Vec::new();
     while let Some(arg) = args.next() {
@@ -24,6 +42,7 @@ fn main() {
                 return;
             }
             Some("--bench") => bench = true,
+            Some("--metadata") => metadata = true,
             Some("--runs") => {
                 runs = args
                     .next()
@@ -48,7 +67,35 @@ fn main() {
         eprintln!("No standard folders found. Specify at least one root.");
         std::process::exit(2);
     }
-    if bench {
+    if metadata && !bench {
+        let result = scan(&roots);
+        println!("format\tname\tkind\tvendor\tpath");
+        for candidate in result.candidates {
+            let info = fl_plugin_manager_rust::metadata::inspect(&candidate.path);
+            println!(
+                "{}\t{}\t{}\t{}\t{}",
+                candidate.format.label(),
+                clean(&candidate.name),
+                if info.kind.is_empty() {
+                    "?"
+                } else {
+                    &info.kind
+                },
+                if info.vendor.is_empty() {
+                    "?"
+                } else {
+                    &info.vendor
+                },
+                candidate.path.display()
+            );
+        }
+        for error in result.errors {
+            eprintln!("{error}");
+        }
+        if result.error_count > 0 {
+            std::process::exit(1);
+        }
+    } else if bench {
         let mut times = Vec::new();
         let mut expected = None;
         let mut failed = false;

@@ -1,4 +1,6 @@
-use fl_plugin_manager_rust::favorites::{digest, plan, restore, star, starred_paths, unstar};
+use fl_plugin_manager_rust::favorites::{
+    digest, plan, plan_remove, remove_records, restore, star, starred_paths, unstar,
+};
 use fl_plugin_manager_rust::plugin_database::{read_preset, Database};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -77,6 +79,38 @@ fn sha256_matches_known_vectors() {
         digest(b"abc"),
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
+}
+
+#[test]
+fn removing_database_records_is_reversible_and_never_touches_binaries() {
+    let f = Fixture::new();
+    let a = f.record("Echo", "Effects", b"echo");
+    let b = f.record("Keys", "Generators", b"keys");
+    fs::write(&a, b"plugin binary").unwrap();
+    fs::write(&b, b"other binary").unwrap();
+    let db = Database::read(&f.root, &f.fl).unwrap();
+    let binaries = vec![a.clone(), b.clone()];
+    let add = plan(&f.root, &db, &binaries, true).unwrap();
+    star(&f.root, &db, &binaries, &add.items, &f.base.join("backups")).unwrap();
+    let items = plan_remove(&f.root, &db, &binaries).unwrap();
+    assert_eq!(items.len(), 6);
+    let backup = remove_records(&f.root, &f.base.join("backups"), &items).unwrap();
+    assert!(items.iter().all(|i| !i.path.exists()));
+    assert_eq!(fs::read(&a).unwrap(), b"plugin binary");
+    assert_eq!(fs::read(&b).unwrap(), b"other binary");
+    assert_eq!(restore(&f.root, &backup).unwrap(), 6);
+    assert_eq!(Database::read(&f.root, &f.fl).unwrap().records.len(), 2);
+}
+
+#[test]
+fn changed_record_prevents_database_removal() {
+    let f = Fixture::new();
+    let a = f.record("Echo", "Effects", b"echo");
+    let db = Database::read(&f.root, &f.fl).unwrap();
+    let items = plan_remove(&f.root, &db, &[a]).unwrap();
+    fs::write(&items[1].path, b"changed").unwrap();
+    assert!(remove_records(&f.root, &f.base.join("backups"), &items).is_err());
+    assert!(items.iter().all(|i| i.path.exists()));
 }
 
 #[test]

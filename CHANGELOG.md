@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.3
+
+- Added metadata settings, static VST3 and version-resource metadata, and isolated VST2/VST3 metadata probing.
+- Enlarged window and folder controls. Star and Unstar now apply without a confirmation dialog.
+- Added reversible removal of selected FL database records, separate from uninstalling plugins.
+
 ## 0.4.2
 
 - Inspect both 32-bit and 64-bit binaries in Windows VST3 bundles and display `32/64` when both are present.

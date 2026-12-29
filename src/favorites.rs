@@ -347,6 +347,9 @@ pub fn restore(root: &Path, dir: &Path) -> io::Result<usize> {
     if !valid_root(root) || !plain_path(dir) {
         return Err(io::Error::other("Invalid database or backup"));
     }
+    if dir.join("records.tsv").exists() {
+        return restore_records(root, dir);
+    }
     let manifest_path = dir.join("manifest.tsv");
     if !plain_path(&manifest_path) || fs::metadata(&manifest_path)?.len() > 16 * 1024 * 1024 {
         return Err(io::Error::other("Invalid backup manifest"));
@@ -394,6 +397,159 @@ pub fn restore(root: &Path, dir: &Path) -> io::Result<usize> {
         }
     }
     Ok(restored)
+}
+
+fn record_allowed(root: &Path, path: &Path) -> bool {
+    if target_allowed(root, path) {
+        return true;
+    }
+    path.strip_prefix(root.join("Installed")).is_ok_and(|rel| {
+        let parts: Vec<_> = rel.components().collect();
+        parts.len() >= 2
+            && matches!(parts[0], Component::Normal(s) if s.eq_ignore_ascii_case("Effects") || s.eq_ignore_ascii_case("Generators"))
+            && parts.iter().all(|c| matches!(c, Component::Normal(_)))
+    }) && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("nfo") || e.eq_ignore_ascii_case("fst"))
+        && path.parent().is_some_and(plain_path)
+}
+
+fn record_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("fst"))
+    {
+        return read_preset(path);
+    }
+    if !plain_path(path) || !path.is_file() || fs::metadata(path)?.len() > 1024 * 1024 {
+        return Err(io::Error::other("Invalid installed metadata file"));
+    }
+    fs::read(path)
+}
+
+/// Plan removal of FL database records, including uniquely identified favorites.
+/// Plug-in binaries and vendor installers are never targets.
+pub fn plan_remove(root: &Path, db: &Database, binaries: &[PathBuf]) -> io::Result<Vec<Item>> {
+    if !valid_root(root) {
+        return Err(io::Error::other("Invalid FL database"));
+    }
+    let favorites = plan(root, db, binaries, false)?;
+    if !favorites.skipped.is_empty() {
+        return Err(io::Error::other(favorites.skipped.join("\n")));
+    }
+    let mut paths: Vec<_> = favorites.items.into_iter().map(|i| i.path).collect();
+    for binary in binaries {
+        let record = db.resolve(binary).map_err(io::Error::other)?;
+        paths.push(record.preset.clone());
+        paths.push(record.preset.with_extension("nfo"));
+    }
+    let mut seen = HashSet::new();
+    let mut items = Vec::new();
+    for path in paths {
+        if !record_allowed(root, &path) {
+            return Err(io::Error::other("Unsafe database target"));
+        }
+        if seen.insert(path_key(&path)) {
+            items.push(Item {
+                hash: digest(&record_bytes(&path)?),
+                path,
+            });
+        }
+    }
+    Ok(items)
+}
+
+pub fn remove_records(root: &Path, base: &Path, items: &[Item]) -> io::Result<PathBuf> {
+    if !valid_root(root) || items.is_empty() {
+        return Err(io::Error::other("Invalid operation"));
+    }
+    let dir = journal_dir(root, base, "remove-records")?;
+    let result = (|| -> io::Result<()> {
+        let mut manifest = String::new();
+        let mut seen = HashSet::new();
+        for (i, item) in items.iter().enumerate() {
+            if !record_allowed(root, &item.path) || !seen.insert(path_key(&item.path)) {
+                return Err(io::Error::other("Unsafe or duplicate database target"));
+            }
+            let bytes = record_bytes(&item.path)?;
+            if digest(&bytes) != item.hash {
+                return Err(io::Error::other("Database changed"));
+            }
+            create_file(&dir.join(format!("{i}.bin")), &bytes)?;
+            let relative = item
+                .path
+                .strip_prefix(root)
+                .map_err(io::Error::other)?
+                .to_str()
+                .ok_or_else(|| io::Error::other("Unsupported path encoding"))?;
+            manifest.push_str(&format!(
+                "{i}\t{}\t{}\n",
+                item.hash,
+                hex(relative.as_bytes())
+            ));
+        }
+        create_file(&dir.join("records.tsv"), manifest.as_bytes())?;
+        for (i, item) in items.iter().enumerate() {
+            if !record_allowed(root, &item.path) || digest(&record_bytes(&item.path)?) != item.hash
+            {
+                return Err(io::Error::other("Database changed during removal"));
+            }
+            record_result(&dir, i, "removal-started")?;
+            fs::remove_file(&item.path)?;
+            record_result(&dir, i, "removed")?;
+        }
+        Ok(())
+    })();
+    result.map_err(|e| io::Error::other(format!("{e}; backup: {}", dir.display())))?;
+    Ok(dir)
+}
+
+fn restore_records(root: &Path, dir: &Path) -> io::Result<usize> {
+    let manifest = dir.join("records.tsv");
+    if !plain_path(&manifest) || fs::metadata(&manifest)?.len() > 16 * 1024 * 1024 {
+        return Err(io::Error::other("Invalid record manifest"));
+    }
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+    for line in fs::read_to_string(manifest)?.lines() {
+        let fields: Vec<_> = line.split('\t').collect();
+        if fields.len() != 3 {
+            return Err(io::Error::other("Invalid record manifest"));
+        }
+        let index: usize = fields[0].parse().map_err(io::Error::other)?;
+        let relative = unhex(fields[2])
+            .and_then(|b| String::from_utf8(b).ok())
+            .ok_or_else(|| io::Error::other("Invalid record path"))?;
+        let relative = Path::new(&relative);
+        if relative
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+        {
+            return Err(io::Error::other("Unsafe record path"));
+        }
+        let target = root.join(relative);
+        let backup = dir.join(format!("{index}.bin"));
+        if !record_allowed(root, &target)
+            || !seen.insert(path_key(&target))
+            || !plain_path(&backup)
+            || fs::metadata(&backup)?.len() > 64 * 1024 * 1024
+        {
+            return Err(io::Error::other("Unsafe record backup"));
+        }
+        let data = fs::read(backup)?;
+        if digest(&data) != fields[1]
+            || (target.exists() && digest(&record_bytes(&target)?) != fields[1])
+        {
+            return Err(io::Error::other("Record checksum mismatch"));
+        }
+        entries.push((target, data));
+    }
+    let mut count = 0;
+    for (target, data) in entries {
+        if !target.exists() {
+            create_file(&target, &data)?;
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 /// Copy an installed preset without replacing an existing file.

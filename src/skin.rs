@@ -2,7 +2,7 @@ use crate::plugin_info::{cache_stamp, inspect, Inspection};
 use fl_plugin_manager_rust::{
     canonical_root, default_roots, discover_fl_installations,
     discovery::{new_first, Discovery},
-    favorites, path_key,
+    favorites, metadata, path_key,
     plugin_database::{self, Database},
     quarantine, scan, search_key, uninstall, Format,
 };
@@ -15,6 +15,22 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 type H = isize;
 type Proc = unsafe extern "system" fn(H, u32, usize, isize) -> isize;
+const TITLE_BUTTON: i32 = 40;
+const SETTINGS_WIDTH: i32 = 82;
+const FOOT_BUTTONS: [(i32, i32, &str); 6] = [
+    (320, 400, "Select all"),
+    (404, 458, "Clear"),
+    (462, 510, "Star"),
+    (514, 575, "Unstar"),
+    (579, 688, "Remove from DB"),
+    (692, 778, "Uninstall"),
+];
+fn title_start(w: i32) -> i32 {
+    w - 3 * TITLE_BUTTON
+}
+fn settings_start(w: i32) -> i32 {
+    title_start(w) - SETTINGS_WIDTH
+}
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
 struct Point {
@@ -74,6 +90,19 @@ struct Browse {
 
 #[link(name = "user32")]
 extern "system" {
+    fn CreatePopupMenu() -> H;
+    fn AppendMenuW(menu: H, flags: u32, id: usize, text: *const u16) -> i32;
+    fn TrackPopupMenu(
+        menu: H,
+        flags: u32,
+        x: i32,
+        y: i32,
+        reserved: i32,
+        owner: H,
+        rect: *const Rect,
+    ) -> u32;
+    fn DestroyMenu(menu: H) -> i32;
+    fn GetCursorPos(point: *mut Point) -> i32;
     fn RegisterClassW(c: *const Class) -> u16;
     fn CreateWindowExW(
         ex: u32,
@@ -436,7 +465,7 @@ struct Row {
     format: &'static str,
     bits: &'static str,
     kind: &'static str,
-    vendor: &'static str,
+    vendor: String,
     status: &'static str,
 }
 
@@ -468,7 +497,7 @@ fn demo_rows() -> Vec<Row> {
         format,
         bits: "64",
         kind,
-        vendor: "Demo Audio",
+        vendor: "Demo Audio".into(),
         status: "export",
     })
     .collect()
@@ -482,6 +511,159 @@ struct ScanData {
     database: Option<Database>,
     favorites: HashSet<String>,
     db_error: Option<String>,
+}
+
+// Plug-in code is never loaded into the UI process. A stalled or crashing
+// probe is discarded and its result is cached until the file changes.
+fn probe_metadata(path: &Path, vst3: bool) -> Option<metadata::Metadata> {
+    use std::io::Read;
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    let exe = std::env::current_exe()
+        .ok()?
+        .parent()?
+        .join("plugin-scan.exe");
+    let mut child = Command::new(exe)
+        .arg("--probe-metadata")
+        .arg(if vst3 { "vst3" } else { "vst2" })
+        .arg(path)
+        .creation_flags(0x08000000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let (output_tx, output_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = stdout.take(8192).read_to_end(&mut bytes).map(|_| bytes);
+        let _ = output_tx.send(result);
+    });
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return None;
+                }
+                let bytes = output_rx
+                    .recv_timeout(Duration::from_millis(200))
+                    .ok()?
+                    .ok()?;
+                let text = std::str::from_utf8(&bytes).ok()?;
+                let json: serde_json::Value = serde_json::from_str(text.lines().last()?).ok()?;
+                return Some(metadata::Metadata {
+                    kind: json.get("kind")?.as_str()?.to_owned(),
+                    vendor: json
+                        .get("vendor")?
+                        .as_str()?
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .take(256)
+                        .collect(),
+                });
+            }
+            Ok(None) if start.elapsed() < Duration::from_secs(4) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+fn enrich_metadata(rows: &mut [Row], db: Option<&Database>, probe: bool) {
+    use std::sync::Mutex;
+    type ProbeCache = HashMap<String, (String, String)>;
+    let cache: ProbeCache =
+        serde_json::from_str(&load("skin-metadata-v1.json")).unwrap_or_default();
+    let old = &cache;
+    let next = Mutex::new(ProbeCache::new());
+    let mut db_kinds = HashMap::new();
+    for r in db.into_iter().flat_map(|d| d.records.iter()) {
+        let kind = match r.kind {
+            plugin_database::Kind::Effect => "Effect",
+            plugin_database::Kind::Generator => "Synth",
+        };
+        db_kinds
+            .entry(path_key(&r.binary))
+            .and_modify(|v| *v = None)
+            .or_insert(Some(kind));
+    }
+    let kinds = &db_kinds;
+    let next_ref = &next;
+    let chunk = rows.len().div_ceil(4).max(1);
+    std::thread::scope(|scope| {
+        for rows in rows.chunks_mut(chunk) {
+            scope.spawn(move || {
+                for row in rows {
+                    if row.format == "FL" {
+                        continue;
+                    }
+                    let mut info = metadata::inspect(&row.path);
+                    if info.kind.is_empty() {
+                        if let Some(Some(kind)) = kinds.get(&path_key(&row.path)) {
+                            info.kind = (*kind).into();
+                        }
+                    }
+                    if probe
+                        && (info.kind.is_empty() || info.vendor.is_empty())
+                        && row.bits != "32"
+                        && inspect(&row.path, row.format == "VST3", true).status == "export"
+                    {
+                        let stamp = cache_stamp(&row.path);
+                        let manifests: Vec<_> = metadata::module_info_paths(&row.path)
+                            .iter()
+                            .map(|p| {
+                                std::fs::metadata(p)
+                                    .ok()
+                                    .map(|m| (m.len(), m.modified().ok()))
+                            })
+                            .collect();
+                        let key = format!("{}|{:?}|{:?}", path_key(&row.path), stamp, manifests);
+                        let found = old
+                            .get(&key)
+                            .cloned()
+                            .or_else(|| {
+                                probe_metadata(&row.path, row.format == "VST3")
+                                    .map(|m| (m.kind, m.vendor))
+                            })
+                            .unwrap_or_default();
+                        next_ref.lock().unwrap().insert(key, found.clone());
+                        if info.kind.is_empty() {
+                            info.kind = found.0;
+                        }
+                        if info.vendor.is_empty() {
+                            info.vendor = found.1;
+                        }
+                    }
+                    row.kind = match info.kind.as_str() {
+                        "Effect" => "Effect",
+                        "Synth" => "Synth",
+                        "Effect/Synth" => "Effect/Synth",
+                        _ => "?",
+                    };
+                    row.vendor = if info.vendor.is_empty() {
+                        "?".into()
+                    } else {
+                        info.vendor
+                    };
+                }
+            });
+        }
+    });
+    if probe {
+        if let Some(dir) = config() {
+            if let Ok(data) = serde_json::to_string(&next.into_inner().unwrap()) {
+                let _ = std::fs::create_dir_all(&dir)
+                    .and_then(|_| std::fs::write(dir.join("skin-metadata-v1.json"), data));
+            }
+        }
+    }
 }
 struct App {
     hwnd: H,
@@ -508,6 +690,7 @@ struct App {
     database: Option<Database>,
     db_error: Option<String>,
     options: [bool; 8],
+    probe_metadata: bool,
     plugin_tab: bool,
     query: String,
     scanning: bool,
@@ -760,7 +943,11 @@ fn scan_rows(roots: Vec<Root>, options: [bool; 8], mut cache: Cache) -> ScanData
             format,
             bits: info.bits,
             kind,
-            vendor: if native.is_some() { "Image-Line" } else { "?" },
+            vendor: if native.is_some() {
+                "Image-Line".into()
+            } else {
+                String::new()
+            },
             status: info.status,
         });
     }
@@ -897,7 +1084,7 @@ impl App {
                     3 => r.format.into(),
                     4 => r.bits.into(),
                     5 => r.kind.into(),
-                    6 => r.vendor.into(),
+                    6 => r.vendor.to_lowercase(),
                     7 => r.path.to_string_lossy().to_lowercase(),
                     _ => r.name.to_lowercase(),
                 }
@@ -935,6 +1122,7 @@ impl App {
         self.scanning = true;
         let roots = self.roots.clone();
         let options = self.options;
+        let probe = self.probe_metadata;
         let hwnd = self.hwnd;
         let db_root = self.db_root.clone();
         let fl = self.fl.clone();
@@ -951,6 +1139,7 @@ impl App {
                     }
                     Err(e) => data.db_error = Some(e.to_string()),
                 }
+                enrich_metadata(&mut data.rows, data.database.as_ref(), probe);
                 data
             })
             .unwrap_or_else(|_| ScanData {
@@ -1062,9 +1251,20 @@ impl App {
             0,
             c.title_font,
         );
+        c.frame(
+            rect(settings_start(w), 2, title_start(w) - 3, 28),
+            PANEL,
+            EDGE,
+        );
+        c.text(
+            rect(settings_start(w), 2, title_start(w) - 3, 28),
+            "Settings",
+            LIGHT,
+            1,
+        );
         for (i, s) in ["–", "□", "×"].iter().enumerate() {
-            let x = w - 54 + i as i32 * 18;
-            c.text(rect(x, 0, x + 18, 29), s, LIGHT, 1);
+            let x = title_start(w) + i as i32 * TITLE_BUTTON;
+            c.text_font(rect(x, 0, x + TITLE_BUTTON, 29), s, LIGHT, 1, c.title_font);
         }
         c.frame(rect(12, 35, 302, 64), HEAD, EDGE);
         c.fill(rect(14, 37, 300, 38), 0x00424c50);
@@ -1105,7 +1305,7 @@ impl App {
                     row.format,
                     row.bits,
                     row.kind,
-                    row.vendor,
+                    row.vendor.as_str(),
                     row.status,
                 ]
                 .iter()
@@ -1165,9 +1365,11 @@ impl App {
             );
             let bottom = l.path_bottom();
             c.section(rect(12, 185, 302, bottom), "", 155);
-            c.fit(rect(58, 185, 164, 203), "Plugin search paths", LIGHT, 0);
-            c.folder(14, 190, 1);
-            c.folder(35, 190, -1);
+            c.fit(rect(91, 185, 239, 203), "Plugin search paths", LIGHT, 0);
+            c.frame(rect(15, 182, 50, 208), TAB, EDGE);
+            c.frame(rect(52, 182, 87, 208), TAB, EDGE);
+            c.folder(25, 190, 1);
+            c.folder(62, 190, -1);
             c.frame(
                 rect(17, 209, 297, bottom - 5),
                 PANEL,
@@ -1279,7 +1481,7 @@ impl App {
                 row.format,
                 row.bits,
                 row.kind,
-                row.vendor,
+                row.vendor.as_str(),
                 &filename,
             ];
             for (i, value) in values.iter().enumerate() {
@@ -1320,13 +1522,7 @@ impl App {
             .iter()
             .take_while(|&&i| self.discovery.is_new(&path_key(&self.rows[i].path)))
             .count();
-        for (x, right, label) in [
-            (320, 410, "Select all"),
-            (414, 480, "Clear"),
-            (484, 551, "Star"),
-            (555, 630, "Unstar"),
-            (634, 735, "Uninstall"),
-        ] {
+        for (x, right, label) in FOOT_BUTTONS {
             c.frame(rect(x, h - 68, right, h - 43), PANEL, EDGE);
             c.text(rect(x, h - 68, right, h - 43), label, LIGHT, 1);
         }
@@ -1455,6 +1651,8 @@ enum Action {
     DbFolder,
     Restore,
     Uninstall,
+    Settings,
+    RemoveDatabase,
 }
 
 unsafe fn message(h: H, title: &str, body: &str, flags: u32) -> i32 {
@@ -1681,35 +1879,12 @@ unsafe fn favorite_action(h: H, single: Option<usize>, star: bool) {
         }
     };
     if plan.items.is_empty() {
-        let details = if plan.skipped.is_empty() {
-            "No changes are needed.".into()
-        } else {
-            plan.skipped.join("\n")
-        };
-        message(h, "Favorites", &details, 0x40);
-        return;
-    }
-    let mut preview = format!(
-        "{} {} favorite file(s) in the FL user database?\n\n",
-        if star { "Add" } else { "Remove" },
-        plan.items.len()
-    );
-    for item in &plan.items {
-        preview.push_str(&format!("{}\n", item.path.display()));
-    }
-    if !plan.skipped.is_empty() {
-        preview.push_str(&format!("\nSkipped {} plugin(s).\n", plan.skipped.len()));
-        for error in &plan.skipped {
-            preview.push_str(&format!("{error}\n"));
+        if !plan.skipped.is_empty() {
+            message(h, "Favorites", &plan.skipped.join("\n"), 0x40);
         }
-    }
-    if !star {
-        preview.push_str("\nA backup will be created before removal.");
-    }
-    if !confirm_preview(h, "Confirm FL favorites", &preview) {
         return;
     }
-    // FL or another process may have changed the database while the preview was open.
+    // Recheck identity before applying the requested star change.
     let refreshed = Database::read(&root, &fl).and_then(|database| {
         let next = favorites::plan(&root, &database, &paths, star)?;
         let mut old_items = plan.items.clone();
@@ -1753,14 +1928,147 @@ unsafe fn favorite_action(h: H, single: Option<usize>, star: bool) {
             .map(|dir| format!("Favorites removed. Backup:\n{}", dir.display()))
     };
     match result {
-        Ok(text) => {
-            message(h, "Favorites", &text, 0x40);
+        Ok(_) => {
+            if !plan.skipped.is_empty() {
+                message(
+                    h,
+                    "Favorites",
+                    &format!("Some plugins were skipped:\n{}", plan.skipped.join("\n")),
+                    0x30,
+                );
+            }
         }
         Err(e) => {
             message(h, "Favorites", &format!("Operation stopped: {e}"), 0x10);
         }
     }
     // Reload even after an error, since a partial operation may have completed.
+    APP.with(|c| {
+        if let Some(a) = c.borrow_mut().as_mut() {
+            a.start();
+        }
+    });
+}
+
+unsafe fn settings_menu(h: H) {
+    let (enabled, scanning) = APP.with(|c| {
+        c.borrow()
+            .as_ref()
+            .map(|a| (a.probe_metadata, a.scanning))
+            .unwrap_or((false, true))
+    });
+    let menu = CreatePopupMenu();
+    if menu == 0 {
+        return;
+    }
+    AppendMenuW(
+        menu,
+        (if enabled { 8 } else { 0 }) | (if scanning { 1 } else { 0 }),
+        1,
+        wide("Read missing metadata in isolated process").as_ptr(),
+    );
+    AppendMenuW(
+        menu,
+        if scanning { 1 } else { 0 },
+        2,
+        wide("Refresh metadata cache").as_ptr(),
+    );
+    let mut point = Point::default();
+    GetCursorPos(&mut point);
+    let command = TrackPopupMenu(
+        menu,
+        0x100 | 0x80 | 2,
+        point.x,
+        point.y,
+        0,
+        h,
+        std::ptr::null(),
+    );
+    DestroyMenu(menu);
+    if command == 1 || command == 2 {
+        if command == 2 {
+            save("skin-metadata-v1.json", "{}");
+        }
+        APP.with(|c| {
+            if let Some(a) = c.borrow_mut().as_mut() {
+                if command == 1 {
+                    a.probe_metadata = !a.probe_metadata;
+                    save(
+                        "skin-settings-v1.txt",
+                        if a.probe_metadata {
+                            "probe=1"
+                        } else {
+                            "probe=0"
+                        },
+                    );
+                }
+                a.start();
+            }
+        });
+    }
+}
+
+unsafe fn remove_database_action(h: H) {
+    let snapshot = APP.with(|c| {
+        let state = c.borrow();
+        let a = state.as_ref()?;
+        if a.scanning {
+            return None;
+        }
+        let paths = a
+            .selected_rows
+            .iter()
+            .filter_map(|&i| a.rows.get(i).map(|r| r.path.clone()))
+            .collect::<Vec<_>>();
+        Some((a.db_root.clone(), a.fl.clone(), paths))
+    });
+    let Some((root, fl, paths)) = snapshot else {
+        return;
+    };
+    if paths.is_empty() {
+        message(
+            h,
+            "Remove from FL database",
+            "Select one or more plugins first.",
+            0x40,
+        );
+        return;
+    }
+    if demo_mode() {
+        return;
+    }
+    let make_plan =
+        || Database::read(&root, &fl).and_then(|db| favorites::plan_remove(&root, &db, &paths));
+    let items = match make_plan() {
+        Ok(items) => items,
+        Err(e) => {
+            message(h, "Remove from FL database", &e.to_string(), 0x30);
+            return;
+        }
+    };
+    let mut preview = String::from("Remove these FL database records and their matching favorites?\nPlugin binaries will remain installed. A backup will be created.\n\n");
+    for item in &items {
+        preview.push_str(&format!("{}\n", item.path.display()));
+    }
+    if !confirm_preview(h, "Remove from FL database", &preview) {
+        return;
+    }
+    let result = make_plan().and_then(|fresh| {
+        let mut old = items.clone();
+        let mut fresh = fresh;
+        old.sort_by(|a, b| a.path.cmp(&b.path));
+        fresh.sort_by(|a, b| a.path.cmp(&b.path));
+        if old != fresh {
+            return Err(std::io::Error::other(
+                "Database changed. Please review again.",
+            ));
+        }
+        let base = config().ok_or_else(|| std::io::Error::other("No backup location"))?;
+        favorites::remove_records(&root, &base.join("backups"), &fresh)
+    });
+    if let Err(e) = result {
+        message(h, "Remove from FL database", &e.to_string(), 0x10);
+    }
     APP.with(|c| {
         if let Some(a) = c.borrow_mut().as_mut() {
             a.start();
@@ -2109,12 +2417,15 @@ unsafe fn restore_backup(h: H) {
 }
 impl App {
     fn click(&mut self, x: i32, y: i32) -> Action {
-        if y < 30 && x >= self.w - 54 {
-            return match (x - (self.w - 54)) / 18 {
+        if y < 30 && x >= title_start(self.w) {
+            return match (x - title_start(self.w)) / TITLE_BUTTON {
                 0 => Action::Minimize,
                 1 => Action::Maximize,
                 _ => Action::Close,
             };
+        }
+        if y < 30 && x >= settings_start(self.w) {
+            return Action::Settings;
         }
         if inside(rect(12, 35, 302, 64), x, y) {
             if !self.scanning {
@@ -2137,8 +2448,8 @@ impl App {
             return Action::Restore;
         } else if !self.plugin_tab && inside(rect(18, 142, 55, 174), x, y) && !self.scanning {
             return Action::FlFolder;
-        } else if !self.plugin_tab && inside(rect(12, 185, 61, 208), x, y) && !self.scanning {
-            return if x < 35 { Action::Add } else { Action::Remove };
+        } else if !self.plugin_tab && inside(rect(15, 182, 87, 208), x, y) && !self.scanning {
+            return if x < 51 { Action::Add } else { Action::Remove };
         } else if !self.plugin_tab
             && inside(rect(17, 209, 297, self.layout().path_bottom() - 5), x, y)
             && !self.scanning
@@ -2184,16 +2495,74 @@ impl App {
                 }
                 self.filter();
             }
-        } else if inside(rect(320, self.h - 68, 410, self.h - 43), x, y) {
+        } else if inside(
+            rect(
+                FOOT_BUTTONS[0].0,
+                self.h - 68,
+                FOOT_BUTTONS[0].1,
+                self.h - 43,
+            ),
+            x,
+            y,
+        ) {
             self.select_all();
-        } else if inside(rect(414, self.h - 68, 480, self.h - 43), x, y) {
+        } else if inside(
+            rect(
+                FOOT_BUTTONS[1].0,
+                self.h - 68,
+                FOOT_BUTTONS[1].1,
+                self.h - 43,
+            ),
+            x,
+            y,
+        ) {
             self.clear_selection();
-        } else if inside(rect(484, self.h - 68, 551, self.h - 43), x, y) && !self.scanning {
+        } else if inside(
+            rect(
+                FOOT_BUTTONS[2].0,
+                self.h - 68,
+                FOOT_BUTTONS[2].1,
+                self.h - 43,
+            ),
+            x,
+            y,
+        ) && !self.scanning
+        {
             return Action::Favorite(None, true);
-        } else if inside(rect(555, self.h - 68, 630, self.h - 43), x, y) && !self.scanning {
+        } else if inside(
+            rect(
+                FOOT_BUTTONS[3].0,
+                self.h - 68,
+                FOOT_BUTTONS[3].1,
+                self.h - 43,
+            ),
+            x,
+            y,
+        ) && !self.scanning
+        {
             return Action::Favorite(None, false);
-        } else if inside(rect(634, self.h - 68, 735, self.h - 43), x, y)
-            && !self.scanning
+        } else if inside(
+            rect(
+                FOOT_BUTTONS[4].0,
+                self.h - 68,
+                FOOT_BUTTONS[4].1,
+                self.h - 43,
+            ),
+            x,
+            y,
+        ) && !self.scanning
+        {
+            return Action::RemoveDatabase;
+        } else if inside(
+            rect(
+                FOOT_BUTTONS[5].0,
+                self.h - 68,
+                FOOT_BUTTONS[5].1,
+                self.h - 43,
+            ),
+            x,
+            y,
+        ) && !self.scanning
             && self.uninstall_receiver.is_none()
         {
             return Action::Uninstall;
@@ -2626,6 +2995,7 @@ unsafe extern "system" fn wnd(h: H, msg: u32, wp: usize, lp: isize) -> isize {
                 database: None,
                 db_error: None,
                 options,
+                probe_metadata: load("skin-settings-v1.txt").trim() != "probe=0",
                 plugin_tab: false,
                 query: String::new(),
                 scanning: false,
@@ -2697,7 +3067,7 @@ unsafe extern "system" fn wnd(h: H, msg: u32, wp: usize, lp: isize) -> isize {
                     return 15;
                 }
             }
-            if y < 30 && x < w - 54 {
+            if y < 30 && x < settings_start(w) {
                 return 2;
             }
             1
@@ -2807,6 +3177,8 @@ unsafe extern "system" fn wnd(h: H, msg: u32, wp: usize, lp: isize) -> isize {
                 Action::DbFolder => database_folder(h),
                 Action::Restore => restore_backup(h),
                 Action::Uninstall => uninstall_action(h),
+                Action::Settings => settings_menu(h),
+                Action::RemoveDatabase => remove_database_action(h),
                 Action::Errors => {
                     let details = APP.with(|c| {
                         c.borrow()
